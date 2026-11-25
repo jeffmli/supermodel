@@ -70,6 +70,7 @@ def base_env(anchor: Path) -> dict:
         "SUPERMODEL_PIN_ROOT": str(anchor / "pins"),
         "SUPERMODEL_HOOKS_DIR": str(anchor / "hooks"),
         "SUPERMODEL_MANAGED_SETTINGS": str(anchor / "managed-settings.json"),
+        "CLAUDE_CONFIG_DIR": str(anchor / "claude-config"),  # never touch the real ~/.claude
         "PYTHONDONTWRITEBYTECODE": "1",
         "GIT_AUTHOR_NAME": "Supermodel Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
         "GIT_COMMITTER_NAME": "Supermodel Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
@@ -95,7 +96,7 @@ class Project:
         anchor = anchor or Path(base) / "anchor"
         anchor.mkdir(exist_ok=True)
         env = base_env(anchor)
-        (root / "data").mkdir()
+        (root / "data").mkdir(exist_ok=True)
         D.frame(dataset).to_parquet(root / "data" / f"{dataset}.parquet", index=False)
         spec = SPECS[dataset]["init"]
         args = [sys.executable, "-m", "supermodel.cli", "--root", str(root), "init", "--data", f"data/{dataset}.parquet",

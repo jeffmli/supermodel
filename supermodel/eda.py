@@ -1,4 +1,4 @@
-"""Helpers behind eda/_template.ipynb.
+"""Helpers behind the EDA notebooks (marimo .py files in eda/).
 
 Before freeze: schema and structure only, on the full source.
 After freeze: dev rows only (never the holdout), including target relationships
@@ -7,10 +7,11 @@ and leakage flags.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-import nbformat
 import numpy as np
 import pandas as pd
 
@@ -145,35 +146,27 @@ def fold_drift(ctx: Context) -> pd.DataFrame | None:
     return d.groupby("fold")[t].agg(["count", "mean", "std"])
 
 
-# ---------------------------------------------------------------- notebook template
+# ---------------------------------------------------------------- notebooks (marimo)
+# Notebooks are marimo .py files: plain Python that diffs cleanly, runs as a script
+# (`python eda/x.py`), and renders to a static eda/x.html you can open with a click
+# (`supermodel eda --render eda/x.py`). `marimo edit eda/x.py` opens one interactively.
+# A code cell's last expression is its displayed output.
+GENERIC_MARKER = "# supermodel-notebook: generic"
+TRIPLE = '"' * 3
+
 CELLS = [
     ("markdown", "# {title}\n\nQuestion: {question}\n\nBefore freeze this notebook shows schema and structure only. "
                  "After freeze it uses dev rows only. Never load the holdout."),
-    ("code", "from supermodel import eda\nimport json\nctx = eda.load('..')\nprint('frozen:', ctx.frozen)"),
+    ("code", "from supermodel import eda\nimport json\nctx = eda.load(mo.notebook_dir().parent)\n"
+             "print('frozen:', ctx.frozen)"),
     ("code", "print(eda.schema(ctx))"),
-    ("code", "if ctx.frozen:\n    display(eda.missingness(ctx))"),
-    ("code", "if ctx.frozen:\n    display(eda.target_distribution(ctx))"),
-    ("code", "if ctx.frozen:\n    display(eda.univariate(ctx))"),
-    ("code", "if ctx.frozen:\n    display(eda.feature_target(ctx))"),
-    ("code", "flags = eda.leak_flags(ctx) if ctx.frozen else []\nprint('LEAK_FLAGS: ' + json.dumps(flags))"),
-    ("code", "if ctx.frozen:\n    drift = eda.fold_drift(ctx)\n    if drift is not None:\n        display(drift)"),
+    ("code", "eda.missingness(ctx) if ctx.frozen else None"),
+    ("code", "eda.target_distribution(ctx) if ctx.frozen else None"),
+    ("code", "eda.univariate(ctx) if ctx.frozen else None"),
+    ("code", "eda.feature_target(ctx) if ctx.frozen else None"),
+    ("code", "flags = eda.leak_flags(ctx) if ctx.frozen else []\nprint('LEAK_FLAGS: ' + json.dumps(flags))\nflags"),
+    ("code", "eda.fold_drift(ctx) if ctx.frozen else None"),
 ]
-
-
-def make_notebook(question: str, title: str = "EDA") -> nbformat.NotebookNode:
-    nb = nbformat.v4.new_notebook()
-    for kind, src in CELLS:
-        src = src.format(title=title, question=question)
-        nb.cells.append(nbformat.v4.new_markdown_cell(src) if kind == "markdown" else nbformat.v4.new_code_cell(src))
-    nb.metadata["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
-    return nb
-
-
-def write_notebook(path: Path, question: str, title: str = "EDA") -> Path:
-    path = Path(path)
-    nbformat.write(make_notebook(question, title), str(path))
-    return path
-
 
 # Kind-neutral notebook (custom kind): no target, no folds, no leakage helpers.
 GENERIC_CELLS = [
@@ -181,67 +174,97 @@ GENERIC_CELLS = [
                  "(eval/cases/dev/inputs) or data.source; the evaluator also reads eval/cases/dev/answers. "
                  "Never look for the holdout cases."),
     ("code", "from pathlib import Path\nimport yaml\n"
-             "root = Path('..').resolve()\n"
+             "root = mo.notebook_dir().parent\n"
              "cfg = yaml.safe_load((root / 'supermodel.yaml').read_text())\n"
              "dev = root / 'eval' / 'cases' / 'dev' / 'inputs'\n"
              "cases = sorted(p.name for p in dev.iterdir() if not p.name.startswith('.')) if dev.is_dir() else []\n"
-             "print(f'{{len(cases)}} dev cases in eval/cases/dev/inputs:', cases[:20])\n"
-             "src = (cfg.get('data') or {{}}).get('source')\n"
+             "print(f'{{len(cases)}} dev cases in eval/cases/dev/inputs:', cases[:20])"),
+    ("code", "src = (cfg.get('data') or {{}}).get('source')\n"
              "data = None\n"
              "if src:\n"
-             "    p = Path(src) if Path(src).is_absolute() else root / src\n"
-             "    if p.is_file():\n"
+             "    _p = Path(src) if Path(src).is_absolute() else root / src\n"
+             "    if _p.is_file():\n"
              "        from supermodel.profile import read_source\n"
-             "        data = read_source(p)\n"
-             "        print(data.head())\n"
-             "    elif p.is_dir():\n"
-             "        print('data.source files:', sorted(x.name for x in p.iterdir())[:20])\n"
+             "        data = read_source(_p)\n"
+             "    elif _p.is_dir():\n"
+             "        print('data.source files:', sorted(x.name for x in _p.iterdir())[:20])\n"
              "    else:\n"
-             "        print(f'data.source {{src}} not found')"),
+             "        print(f'data.source {{src}} not found')\n"
+             "data.head(20) if data is not None else None"),
 ]
 
 
-def write_generic_notebook(path: Path, question: str, title: str = "EDA") -> Path:
-    """A kind-neutral EDA notebook: the question, then a cell listing the dev cases and
-    loading data.source when the config sets one."""
+def _indent(src: str) -> str:
+    return "\n".join(("    " + line) if line.strip() else "" for line in src.splitlines())
+
+
+def notebook_source(cells: list[tuple[str, str]], title: str, question: str, generic: bool = False) -> str:
+    """Render cells as a marimo notebook file."""
+    import marimo
+    parts = [GENERIC_MARKER + "\n" if generic else "", "import marimo\n\n",
+             f'__generated_with = "{marimo.__version__}"\napp = marimo.App(width="medium")\n\n\n',
+             "@app.cell\ndef _():\n    import marimo as mo\n    return\n\n\n"]
+    for kind, src in cells:
+        src = src.format(title=title, question=question)
+        if kind == "markdown":
+            body = "mo.md(r" + TRIPLE + "\n" + src.replace(TRIPLE, "'''") + "\n" + TRIPLE + ")"
+        else:
+            body = src
+        parts.append(f"@app.cell\ndef _():\n{_indent(body)}\n    return\n\n\n")
+    parts.append('if __name__ == "__main__":\n    app.run()\n')
+    return "".join(parts)
+
+
+def write_notebook(path: Path, question: str, title: str = "EDA") -> Path:
+    """The supervised EDA notebook: schema before freeze; dev-row analysis and leak flags after."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    nb = nbformat.v4.new_notebook()
-    for kind, src in GENERIC_CELLS:
-        src = src.format(title=title, question=question)
-        nb.cells.append(nbformat.v4.new_markdown_cell(src) if kind == "markdown" else nbformat.v4.new_code_cell(src))
-    nb.metadata["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
-    nb.metadata["supermodel"] = {"generic": True}
-    nbformat.write(nb, str(path))
+    path.write_text(notebook_source(CELLS, title, question))
+    return path
+
+
+def write_generic_notebook(path: Path, question: str, title: str = "EDA") -> Path:
+    """A kind-neutral EDA notebook: the question, the dev cases, and data.source when the config sets one."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(notebook_source(GENERIC_CELLS, title, question, generic=True))
     return path
 
 
 def new_eda(root: Path, question: str) -> Path:
-    """/eda: copy the template to eda/YYYY-MM-DD-<slug>.ipynb with the question in the first cell."""
+    """/eda: write eda/YYYY-MM-DD-<slug>.py in the project's notebook style, titled with the question."""
     from supermodel.experiments import slugify
     from supermodel.util import today
     root = Path(root)
-    nb = nbformat.read(str(root / "eda" / "_template.ipynb"), as_version=4)
-    first = GENERIC_CELLS[0][1] if (nb.metadata.get("supermodel") or {}).get("generic") else CELLS[0][1]
-    nb.cells[0].source = first.format(title=question, question=question)
-    out = root / "eda" / f"{today()}-{slugify(question)}.ipynb"
-    nbformat.write(nb, str(out))
+    template = root / "eda" / "_template.py"
+    generic = template.exists() and template.read_text().startswith(GENERIC_MARKER)
+    out = root / "eda" / f"{today()}-{slugify(question)}.py"
+    (write_generic_notebook if generic else write_notebook)(out, question, question)
     return out
 
 
-def run_notebook(path: Path, timeout: int = 300) -> nbformat.NotebookNode:
-    from nbclient import NotebookClient
-    nb = nbformat.read(str(path), as_version=4)
-    NotebookClient(nb, timeout=timeout, kernel_name="python3",
-                   resources={"metadata": {"path": str(Path(path).parent)}}).execute()
-    return nb
+def render(path: Path, timeout: int = 300) -> Path:
+    """Run the notebook and write a static <name>.html next to it with every output included.
+    Open it in a browser; no server needed."""
+    path = Path(path).resolve()
+    html = path.with_suffix(".html")
+    r = subprocess.run([sys.executable, "-m", "marimo", "export", "html", str(path), "-o", str(html)],
+                       capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0 or not html.exists():
+        raise RuntimeError(f"rendering {path.name} failed:\n{r.stdout}\n{r.stderr}")
+    return html
 
 
-def notebook_leak_flags(nb) -> list[dict]:
-    for cell in nb.cells:
-        for out in cell.get("outputs", []):
-            text = out.get("text", "")
-            for line in text.splitlines():
-                if line.startswith("LEAK_FLAGS: "):
-                    return json.loads(line[len("LEAK_FLAGS: "):])
+def run_notebook(path: Path, timeout: int = 300) -> str:
+    """Run the notebook as a script and return what it printed. A failing cell raises."""
+    r = subprocess.run([sys.executable, str(Path(path).resolve())], capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError(f"notebook {Path(path).name} failed:\n{r.stdout}\n{r.stderr}")
+    return r.stdout
+
+
+def notebook_leak_flags(output: str) -> list[dict]:
+    for line in output.splitlines():
+        if line.startswith("LEAK_FLAGS: "):
+            return json.loads(line[len("LEAK_FLAGS: "):])
     raise ValueError("notebook produced no LEAK_FLAGS line")

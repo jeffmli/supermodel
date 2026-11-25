@@ -51,6 +51,7 @@ def anchor_env(tmp_path, monkeypatch):
     monkeypatch.setenv("SUPERMODEL_PIN_ROOT", str(a / "pins"))
     monkeypatch.setenv("SUPERMODEL_HOOKS_DIR", str(a / "hooks"))
     monkeypatch.setenv("SUPERMODEL_MANAGED_SETTINGS", str(a / "managed-settings.json"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(a / "claude-config"))
     return a
 
 

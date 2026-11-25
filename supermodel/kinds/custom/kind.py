@@ -167,8 +167,8 @@ def scaffold(root: Path, opts: dict) -> dict:
         (mem / "brief.md").write_text(brief_placeholder(answers))
     (mem / "state.md").write_text(initial_state(evaluation))
     # On a kind switch the previous kind's notebooks are replaced: they call helpers this kind lacks.
-    for name, question, title in (("_template.ipynb", "{question}", "EDA"),
-                                  ("00-overview.ipynb", "What do the cases and the data look like?", "00 Overview")):
+    for name, question, title in (("_template.py", "{question}", "EDA"),
+                                  ("00-overview.py", "What do the cases and the data look like?", "00 Overview")):
         if not (reconfigure and (root / "eda" / name).exists()):
             write_generic_notebook(root / "eda" / name, question, title)
     return {"suggestions": {"evaluation": (evaluation, reason)},

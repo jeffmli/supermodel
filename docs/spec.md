@@ -110,8 +110,8 @@ project/
     manifest.json           # sha256 per file, row counts, eval_version
   eda/
     CLAUDE.md
-    _template.ipynb         # standard first-look notebook, copied by /eda
-    00-overview.ipynb
+    _template.py            # standard first-look marimo notebook; /eda writes new ones in its style
+    00-overview.py          # rendered to 00-overview.html (gitignored) for the modeler to open
   modeling/                 # everything that becomes part of a fitted model
     CLAUDE.md
     base.py                 # ModelClass: fit / predict / predict_proba / save / load
@@ -268,9 +268,9 @@ seed: 42
 
 None of the runner scripts contain model logic. They call `ModelClass.fit`, `fit_fixed`, `predict` and `save`, and nothing else.
 
-## EDA starter (`eda/_template.ipynb`)
+## EDA starter (`eda/_template.py`)
 
-`/init-project` creates `00-overview.ipynb` from this template, and `/eda` copies it for each new question. Before freeze, the overview runs on the full source but limited to schema and structure (dtypes, row counts, ID uniqueness, repeated entities, time range) so the modeler can choose a split policy without studying target relationships on rows that may end up in the holdout. After freeze, notebooks use dev data only and cover:
+Notebooks are marimo `.py` files: plain Python that diffs in git, runs as a script, and renders with `supermodel eda --render` to a static `.html` the modeler opens in a browser with no server. `/setup` creates `00-overview.py` and renders it, and `/eda` writes a new notebook per question and renders it. Before freeze, the overview runs on the full source but limited to schema and structure (dtypes, row counts, ID uniqueness, repeated entities, time range) so the modeler can choose a split policy without studying target relationships on rows that may end up in the holdout. After freeze, notebooks use dev data only and cover:
 
 - Schema, dtypes, row count, ID uniqueness and duplicates
 - Missingness by column and its relationship to the target
@@ -403,7 +403,7 @@ Each experiment is one folder testing one hypothesis, and it holds config and re
 
 1. `/new-experiment "<hypothesis>"` creates `E###-<slug>/` with `hypothesis.md` (the hypothesis, the expected effect, the parent experiment) and a `config.yaml` copied from the parent.
 2. If the idea needs new code, Claude adds it to `modeling/` with a test, then edits `config.yaml` to refer to it by name.
-3. `python runner/run.py E###` checks the pin, trains the model class per fold on training rows only, predicts out-of-fold, scores, and writes `results.json`, `run.log` and `artifacts/`.
+3. `supermodel run E###` (equivalently `python runner/run.py E###`) checks the pin, trains the model class per fold on training rows only, predicts out-of-fold, scores, and writes `results.json`, `run.log` and `artifacts/`.
 4. `runner/ledger.py` appends the row and computes status using the keep rule.
 5. Claude writes `notes.md` (2 to 5 lines: what happened and its best guess why) and updates `memory/state.md` if the best model changed. If the new best differs from the champion, Claude says so and may recommend crowning it.
 
@@ -492,7 +492,7 @@ Champion: E011 — 0.8290 ± 0.0039, crowned 2026-11-22, not yet promoted
 Baseline: E001 — 0.7105 (logistic regression)
 
 ## Active hypotheses
-- Tenure interactions carry most of the remaining signal (see eda/2026-11-24-tenure.ipynb)
+- Tenure interactions carry most of the remaining signal (see eda/2026-11-24-tenure.py)
 
 ## Open questions
 - Is calibration good enough for the downstream threshold?
@@ -620,10 +620,10 @@ Agent-run slash commands:
 
 | Command | Does |
 |---|---|
-| `/init-project` | Runs `supermodel init`: scaffolds a blank project (`kind: unset`) with the core folders, CLAUDE.md files, `supermodel.yaml`, registries, the tabular model class, baseline estimators, an empty ledger and `state.md`; creates `eda/00-overview.ipynb`; prints install steps for managed settings and hooks |
+| `/init-project` | Runs `supermodel init`: scaffolds a blank project (`kind: unset`) with the core folders, CLAUDE.md files, `supermodel.yaml`, registries, the tabular model class, baseline estimators, an empty ledger and `state.md`; creates `eda/00-overview.py` and renders it to `eda/00-overview.html`; prints install steps for managed settings and hooks |
 | `/setup <context>` | Infers the kind and configuration from the context, runs `supermodel configure`, marks guesses `# suggested:`, drafts the evaluator for custom projects, lists open questions in the brief, replies with one summary |
 | `/brief` | Updates `memory/brief.md` from new context; logs a decision |
-| `/eda <question>` | Copies `eda/_template.ipynb` to `eda/YYYY-MM-DD-<slug>.ipynb` with the question in the first cell |
+| `/eda <question>` | `supermodel eda`: writes `eda/YYYY-MM-DD-<slug>.py` (a marimo notebook titled with the question), runs it, and renders `eda/YYYY-MM-DD-<slug>.html` |
 | `/new-experiment <hypothesis>` | Creates the next `E###` folder from a parent; runs it with `runner/run.py` once the config is ready |
 | `/status` | Summarizes best, champion, recent runs and next steps |
 | `/wrap-up` | Runs the session-end steps |
@@ -670,7 +670,7 @@ spec.md lists the leakage rules. Every feature must respect them.
 ### `eda/CLAUDE.md`
 
 ```
-One notebook per question, created with /eda from _template.ipynb.
+One marimo notebook (.py) per question, created with /eda and rendered to a .html next to it.
 Before freeze: schema and structure only. After freeze: dev data only. Never try to load the holdout.
 Notebooks are disposable. When a finding should change what we model, add one line to memory/decisions.md.
 If a transform proves useful, move it to modeling/steps/ as a registered step with a test.
@@ -770,7 +770,7 @@ Supermodel counts as working when a synthetic end-to-end suite passes. The suite
 - [ ] `RecordingStep` shows zero validation or holdout rows reached fit, in every fold.
 - [ ] `RecordingEstimator` shows the early-stopping eval set never overlaps validation or holdout rows, in every fold.
 - [ ] `ValPeekingEstimator` scores at chance level.
-- [ ] The `00-overview.ipynb` EDA notebook runs top to bottom on each dataset and flags the planted leak column.
+- [ ] The `00-overview.py` EDA notebook runs top to bottom on each dataset and flags the planted leak column.
 - [ ] Rerunning the whole suite with the same seeds reproduces an identical ledger, excluding `commit` and `runtime_s` (compared against a stored snapshot).
 - [ ] The champion's `n_iterations` equals the scaled median of its per-fold `best_iteration` values.
 - [ ] The champion model, reloaded in a fresh process, reproduces its holdout predictions exactly.

@@ -5,7 +5,7 @@ CMDS = ROOT / "supermodel" / "template" / ".claude" / "commands"
 
 
 def test_docs_mention_kinds():
-    init = (ROOT / "commands" / "init-project.md").read_text()
+    init = (ROOT / "supermodel" / "user_commands" / "init-project.md").read_text()
     setup = (CMDS / "setup.md").read_text()
     assert "supermodel init" in init and "Intake interview" not in init
     assert "supermodel configure --kind" in setup and "one question at a time" not in setup.lower()
@@ -14,7 +14,7 @@ def test_docs_mention_kinds():
 
 
 def test_no_interview_left():
-    for p in [ROOT / "commands" / "init-project.md", CMDS / "brief.md",
+    for p in [ROOT / "supermodel" / "user_commands" / "init-project.md", CMDS / "brief.md",
               ROOT / "supermodel" / "template" / "CLAUDE.md",
               ROOT / "supermodel" / "kinds" / "supervised" / "template" / "CLAUDE.md",
               ROOT / "supermodel" / "kinds" / "custom" / "template" / "CLAUDE.md"]:

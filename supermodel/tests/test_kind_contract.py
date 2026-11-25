@@ -37,7 +37,12 @@ def _configure_supervised(root):
 def test_blank_then_configure(tmp_path, anchor_env):
     root = _blank(tmp_path)
     assert "kind: unset" in (root / "supermodel.yaml").read_text()
-    assert not (root / "modeling").exists() and (root / "runner" / "run.py").exists()
+    for d in ("data", "eda", "eval", "modeling", "experiments", "champion", "memory", "runner"):
+        assert (root / d).is_dir(), d
+    for rel in ("eda/CLAUDE.md", "modeling/CLAUDE.md", "eval/CLAUDE.md", "experiments/CLAUDE.md",
+                "champion/CLAUDE.md", "memory/CLAUDE.md", "runner/run.py"):
+        assert (root / rel).is_file(), rel
+    assert not (root / "modeling" / "base.py").exists()  # kind-specific code arrives with /setup
     assert "Kind: not set" in memory.render_facts(root)
     _configure_supervised(root)
     assert (root / "modeling" / "base.py").exists() and "kind: supervised" in (root / "supermodel.yaml").read_text()
@@ -93,9 +98,10 @@ def test_removing_an_overlay_restores_core_files(tmp_path, anchor_env):
     _configure_supervised(root)
     record = json.loads((root / ".supermodel" / "overlay.json").read_text())
     scaffold._remove_overlay(root, record)
-    assert not (root / "modeling").exists() and not (root / "runner" / "kind.py").exists()
+    assert not (root / "modeling" / "base.py").exists() and not (root / "runner" / "kind.py").exists()
     assert (root / "runner" / "run.py").exists()
-    assert (root / "CLAUDE.md").read_text() == (paths.TEMPLATE_DIR / "CLAUDE.md").read_text()
+    for rel in ("CLAUDE.md", "modeling/CLAUDE.md", "eda/CLAUDE.md", "eval/CLAUDE.md"):
+        assert (root / rel).read_text() == (paths.TEMPLATE_DIR / rel).read_text(), rel
 
 
 def test_supervised_configure_names_missing_flags(tmp_path, anchor_env):
@@ -103,7 +109,7 @@ def test_supervised_configure_names_missing_flags(tmp_path, anchor_env):
     with pytest.raises(ValueError, match="--target"):
         scaffold.configure(root, "supervised", source="data/d.parquet", task_type="regression")
     assert "kind: unset" in (root / "supermodel.yaml").read_text()  # nothing was written
-    assert not (root / "modeling").exists()
+    assert not (root / "modeling" / "base.py").exists()
 
 
 def test_configure_refuses_after_freeze(e2e):
@@ -192,7 +198,7 @@ def test_same_kind_reconfigure_keeps_modeler_edits(tmp_path, anchor_env):
     y.write_text(yaml.safe_dump(cfg, sort_keys=False))
     (root / "memory" / "brief.md").write_text("# Project brief\nmy own words\n")
     (root / "eval" / "spec.md").write_text("# Evaluation spec\nedited\n")
-    nb = root / "eda" / "00-overview.ipynb"
+    nb = root / "eda" / "00-overview.py"
     nb.write_text(nb.read_text().replace("00 Overview", "00 Overview (edited)"))
     scaffold.configure(root, "supervised", source="data/d.parquet", task_type="regression", target="y",
                        entity_col="entity_id")

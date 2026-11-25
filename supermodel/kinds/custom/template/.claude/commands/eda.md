@@ -4,7 +4,10 @@ argument-hint: <question>
 ---
 Question: $ARGUMENTS
 
-1. Run `supermodel eda "$ARGUMENTS"` to copy eda/_template.ipynb to eda/YYYY-MM-DD-<slug>.ipynb with the question in the first cell.
-2. Add cells that answer the question from eval/cases/dev and data.source. Never load eval/cases/holdout.
-3. Execute the notebook and summarize the answer in 2-5 lines.
-4. If a finding should change what gets tried, append one line to memory/decisions.md. If a routine proves useful, move it into modeling/methods/ as a registered Method with a test.
+Notebooks are marimo .py files. Each one renders to a static .html next to it that the modeler opens in a browser, with no server to start.
+
+1. Run `supermodel eda "$ARGUMENTS"`. It writes eda/YYYY-MM-DD-<slug>.py, runs it, and renders eda/YYYY-MM-DD-<slug>.html.
+2. Add cells that answer the question from eval/cases/dev and data.source. Write each cell as a `@app.cell` function, like the existing ones. A cell's last expression is what it shows. Give every variable a unique name across cells, or prefix it with `_` to keep it local to its cell. Never load the sealed cases.
+3. Run `supermodel eda --render eda/<file>.py` to execute the notebook and refresh its .html. Fix any failing cell.
+4. Summarize the answer in 2-5 lines, and tell the modeler which .html file to open. For interactive work they can run `marimo edit eda/<file>.py`.
+5. If a finding should change what gets tried, append one line to memory/decisions.md. If a routine proves useful, move it into modeling/methods/ as a registered Method with a test.

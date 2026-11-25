@@ -14,6 +14,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 TEMPLATE_DIR = PACKAGE_DIR / "template"
 KINDS_DIR = PACKAGE_DIR / "kinds"
 HOOK_SOURCE_DIR = PACKAGE_DIR / "hooks"
+USER_COMMANDS_DIR = PACKAGE_DIR / "user_commands"
 
 
 def pin_root() -> Path:

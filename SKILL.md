@@ -5,16 +5,16 @@ description: Run trustworthy experiments by talking to Claude Code inside a Supe
 
 # Supermodel
 
-A repo scaffold plus engine (`pip install -e <this folder>` gives the `supermodel` command). The human leads; Claude routes each request to the right folder and command. Results are trustworthy by construction: splits and scoring are frozen and pinned outside the agent's reach, preprocessing and early stopping only ever see training rows, and the runner — never the agent — writes results.
+A repo scaffold plus engine (`uv tool install --editable <this folder> --with-executables-from marimo` gives the `supermodel` and `marimo` commands). The human leads; Claude routes each request to the right folder and command. Results are trustworthy by construction: splits and scoring are frozen and pinned outside the agent's reach, preprocessing and early stopping only ever see training rows, and the runner — never the agent — writes results.
 
 ## Install (once per machine, by the modeler)
-1. `pip install -e /path/to/claude/skills/supermodel` (Python ≥ 3.10).
-2. Copy `commands/init-project.md` to `~/.claude/commands/`.
+1. `uv tool install --editable /path/to/supermodel --with-executables-from marimo` (Python ≥ 3.10).
+2. The first `supermodel init` installs `/init-project` into `~/.claude/commands/` when it is missing (source: `supermodel/user_commands/init-project.md`).
 3. In a new project, after `/init-project`: `sudo supermodel install --project "$PWD"` writes the managed settings (`allowManagedHooksOnly`, deny rules) and root-owned hooks.
 
 ## No project yet: `/init-project`, then `/setup`
 Setup is two steps and never an interview.
-1. `/init-project` (`commands/init-project.md`) runs `supermodel init`, which creates a blank project with `kind: unset`, and prints the `sudo supermodel install --project "$PWD"` step.
+1. `/init-project` runs `supermodel init`, which creates the full project skeleton (every folder, each with its `CLAUDE.md`) with `kind: unset`, and prints the `sudo supermodel install --project "$PWD"` step.
 2. The modeler gives whatever context they have: a sentence, a doc, a data path. Claude runs the project's `/setup`: it reads the context, profiles any data with `supermodel profile`, infers the kind and every value, runs `supermodel configure --kind supervised|custom ...`, marks each guessed pinned value `# suggested: <reason>`, drafts `eval/evaluate.py` for custom projects (leaving `SUPERMODEL_TODO` where unsure), puts open questions in `memory/brief.md`, and replies with one summary. It asks a question only when no runnable configuration is possible, and then only one.
 Freeze refuses while any `# suggested:` marker or `SUPERMODEL_TODO` remains, so the modeler reads and accepts each guess. `/setup` can be re-run until freeze to update guesses or switch the kind.
 
@@ -26,7 +26,8 @@ Freeze refuses while any `# suggested:` marker or `SUPERMODEL_TODO` remains, so 
 The project's own `CLAUDE.md` holds the rules and the routing table; per-folder `CLAUDE.md` files hold folder contracts; `.claude/commands/` holds `/setup`, `/brief`, `/eda`, `/new-experiment`, `/status`, `/wrap-up`. Key rules:
 - Never write the split, holdout or metric sections; never edit `eval/`, `champion/`, `experiments/ledger.tsv`, or `results.json`.
 - Supervised: new preprocessing → `modeling/steps/`, algorithms → `modeling/estimators/`, structure → `modeling/model_classes/`, each registered and tested (`python -m pytest modeling/tests -q`). Custom: new methods go in `modeling/methods/`. Experiments are config only.
-- Run with `python runner/run.py E###`. Within `metric_sd` is inconclusive — say so.
+- EDA notebooks are marimo `.py` files: `supermodel eda "<question>"` writes one and renders `eda/<name>.html` for the modeler to open in a browser; `supermodel eda --render eda/<name>.py` refreshes it after edits.
+- Run with `supermodel run E###`. Within `metric_sd` is inconclusive — say so.
 - Modeler-only, in their own terminal: `supermodel freeze`, `sudo supermodel pin --reason "..."`, `supermodel crown E### --reason "..."`, `supermodel promote`, `sudo supermodel unfreeze --reason "..."`, `sudo supermodel install --project "$PWD"`. Tell them the exact command.
 
 ## Self-test

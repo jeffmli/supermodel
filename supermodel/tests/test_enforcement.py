@@ -273,7 +273,7 @@ def test_write_and_edit_tools_blocked(p, rel):
 
 
 def test_write_allowed_in_agent_folders(p):
-    for rel in ("modeling/steps/new_feature.py", "memory/state.md", "eda/q.ipynb",
+    for rel in ("modeling/steps/new_feature.py", "memory/state.md", "eda/q.py",
                 "experiments/E002-x/notes.md"):
         assert tool(p, "Write", p.root / rel).returncode == 0, rel
 

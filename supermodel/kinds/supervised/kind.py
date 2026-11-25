@@ -192,8 +192,8 @@ def scaffold(root: Path, opts: dict) -> dict:
     elif not (reconfigure and (mem / "brief.md").exists()):
         (mem / "brief.md").write_text(brief_placeholder(task, answers))
     (mem / "state.md").write_text(initial_state(task))
-    for name, question, title in (("_template.ipynb", "{question}", "EDA"),
-                                  ("00-overview.ipynb", "What does the data look like? (schema-only before freeze)",
+    for name, question, title in (("_template.py", "{question}", "EDA"),
+                                  ("00-overview.py", "What does the data look like? (schema-only before freeze)",
                                    "00 Overview")):
         if not (root / "eda" / name).exists():
             write_notebook(root / "eda" / name, question, title)

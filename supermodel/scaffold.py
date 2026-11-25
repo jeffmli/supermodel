@@ -112,6 +112,7 @@ def init_blank(root: Path, *, project_id: str | None = None, git_init: bool = Tr
         raise AlreadyInitialized("This folder already has a Supermodel project. Use /brief to update the brief.")
     pid = project_id or f"{root.name.lower().replace(' ', '-')[:30]}-{uuid.uuid4().hex[:8]}"
     copy_core(root)
+    (root / "data").mkdir(exist_ok=True)  # gitignored: raw data or a pointer to it
     (root / "supermodel.yaml").write_text(
         "# Supermodel project config. The kind is set by /setup (`supermodel configure`).\n"
         + _dump_section("project", {"id": pid}, None) + "kind: unset\n"

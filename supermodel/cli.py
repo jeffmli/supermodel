@@ -32,11 +32,32 @@ def _kind_opts(a) -> dict:
             "primary": a.primary, "direction": a.direction}
 
 
+def _render_overview(root: Path) -> None:
+    """Best effort: render eda/00-overview.py to a static HTML page the modeler can click open."""
+    from supermodel import eda
+    nb = root / "eda" / "00-overview.py"
+    if not nb.exists():
+        return
+    try:
+        html = eda.render(nb)
+        print(f"Overview notebook rendered: {html.relative_to(root.resolve())} (open it in a browser)")
+    except Exception as exc:  # noqa: BLE001 - a failed render never blocks setup
+        print(f"Note: could not render {nb.relative_to(root)} yet ({str(exc).splitlines()[0]}). "
+              f"Run `supermodel eda --render {nb.relative_to(root)}` later.")
+
+
 def _print_configured(out: dict, root: Path) -> None:
     from supermodel import scaffold
     for sec, (val, reason) in (out.get("suggestions") or {}).items():
         print(f"  suggested {sec}: {json.dumps(val)}\n    why: {reason}")
+    _render_overview(root)
     print(scaffold.INSTALL_STEPS.format(root=root.resolve()))
+
+
+def _install_user_commands() -> None:
+    from supermodel import install
+    for path in install.install_user_commands():
+        print(f"Installed the Claude Code command {path.stem!r} -> {path}")
 
 
 def cmd_init(a):
@@ -50,6 +71,7 @@ def cmd_init(a):
     except (scaffold.AlreadyInitialized, scaffold.ConfigureRefused, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    _install_user_commands()
     if a.kind is None and not opts:
         print(f"Created blank Supermodel project {out['project_id']} (kind not set).\n"
               "Describe what you want to build and Claude will run /setup.\n"
@@ -152,8 +174,33 @@ def cmd_new_experiment(a):
 
 def cmd_eda(a):
     from supermodel import eda
-    print(eda.new_eda(_root(a), a.question).relative_to(_root(a)))
+    root = _root(a)
+    if a.render:
+        nb = Path(a.render)
+        nb = nb if nb.is_absolute() else Path.cwd() / nb
+    elif a.question:
+        nb = eda.new_eda(root, a.question)
+        print(nb.relative_to(root))
+    else:
+        print("give a question, or --render <notebook.py>", file=sys.stderr)
+        return 2
+    if a.no_render:
+        return 0
+    try:
+        html = eda.render(nb)
+    except Exception as exc:  # noqa: BLE001
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"Rendered {html.relative_to(root.resolve())} (open it in a browser; `marimo edit {nb.relative_to(root.resolve())}` "
+          "to work on it interactively)")
     return 0
+
+
+def cmd_run(a):
+    """Run one experiment with this interpreter (the one that has supermodel installed)."""
+    import subprocess
+    root = _root(a)
+    return subprocess.call([sys.executable, str(root / "runner" / "run.py"), a.experiment], cwd=root)
 
 
 def cmd_status(a):
@@ -253,9 +300,15 @@ def build_parser():
     p.add_argument("--set", help="YAML mapping of config changes vs the parent")
     p.set_defaults(fn=cmd_new_experiment)
 
-    p = sub.add_parser("eda", help="new EDA notebook from the template")
-    p.add_argument("question")
+    p = sub.add_parser("eda", help="new EDA notebook (marimo .py), rendered to a static .html next to it")
+    p.add_argument("question", nargs="?")
+    p.add_argument("--render", metavar="NOTEBOOK", help="re-run an existing notebook and refresh its .html")
+    p.add_argument("--no-render", action="store_true", help="create the notebook without running it")
     p.set_defaults(fn=cmd_eda)
+
+    p = sub.add_parser("run", help="run one experiment end to end (same as python runner/run.py E###)")
+    p.add_argument("experiment")
+    p.set_defaults(fn=cmd_run)
 
     sub.add_parser("status", help="best vs champion, recent runs, next steps").set_defaults(fn=cmd_status)
     sub.add_parser("state", help="rewrite memory/state.md facts from the ledger").set_defaults(fn=cmd_state)

@@ -5,6 +5,7 @@ experiments/*/E[0-9]*-*/
 .champion_staging/
 __pycache__/
 *.pyc
-.ipynb_checkpoints/
+__marimo__/
+eda/*.html
 .venv/
 eval/cases/holdout/

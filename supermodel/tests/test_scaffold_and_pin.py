@@ -17,7 +17,7 @@ def fresh(tmp_path, anchor_env):
     """A scaffolded, unconfirmed classification project (in-process)."""
     root = tmp_path / "proj"
     root.mkdir()
-    (root / "data").mkdir()
+    (root / "data").mkdir(exist_ok=True)
     frame("synth_classification").to_parquet(root / "data" / "users.parquet", index=False)
     out = scaffold.init_project(root, source="data/users.parquet", task_type="classification", target="churned",
                                 entity_col="user_id", answers={"prediction_moment": "at month start, for next month",
@@ -30,7 +30,7 @@ def test_init_writes_full_tree(fresh):
     root, out = fresh
     for rel in ["CLAUDE.md", "supermodel.yaml", ".claude/settings.json", ".claude/commands/wrap-up.md",
                 "eval/CLAUDE.md", "eval/spec.md", "eval/build_splits.py", "eval/metrics.py", "eval/evaluate.py",
-                "eda/CLAUDE.md", "eda/_template.ipynb", "eda/00-overview.ipynb", "modeling/base.py",
+                "eda/CLAUDE.md", "eda/_template.py", "eda/00-overview.py", "modeling/base.py",
                 "modeling/registry.py", "modeling/steps/preprocess.py", "modeling/estimators/baselines.py",
                 "modeling/estimators/gbm.py", "modeling/model_classes/tabular.py", "modeling/tests/test_contract.py",
                 "runner/train.py", "runner/predict.py", "runner/run.py", "runner/data.py", "runner/ledger.py", "runner/kind.py",
@@ -186,3 +186,24 @@ def test_repin_runs_isolated_from_the_project(tmp_path, monkeypatch):
 def test_install_steps_are_kind_neutral():
     assert "split/holdout/metric" not in scaffold.INSTALL_STEPS
     assert "# suggested:" in scaffold.INSTALL_STEPS and "SUPERMODEL_TODO" in scaffold.INSTALL_STEPS
+
+
+def test_init_installs_user_commands_without_overwriting(tmp_path, anchor_env):
+    from supermodel import install
+    cmds = install.claude_commands_dir()
+    assert str(cmds).startswith(str(anchor_env))  # tests never write the real ~/.claude
+    root = tmp_path / "proj"
+    root.mkdir()
+    r = subprocess.run([sys.executable, "-m", "supermodel.cli", "--root", str(root), "init", "--project-id", "u1"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (cmds / "init-project.md").read_text() == (install.paths.USER_COMMANDS_DIR / "init-project.md").read_text()
+    (cmds / "init-project.md").write_text("mine")
+    assert install.install_user_commands() == []
+    assert (cmds / "init-project.md").read_text() == "mine"
+
+
+def test_run_command_uses_this_interpreter(e2e):
+    p = e2e["synth_regression"]
+    r = p.cli("run", "E001")
+    assert r.returncode == 3 and "already has results" in r.stderr

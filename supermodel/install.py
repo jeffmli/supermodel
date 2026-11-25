@@ -18,6 +18,30 @@ from supermodel import paths
 HOOKS = ("session_start.py", "guard_bash.py", "guard_write.py", "session_end.py")
 
 
+def claude_commands_dir() -> Path:
+    """Claude Code's user-level slash-command folder (honours CLAUDE_CONFIG_DIR)."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(base) if base else Path.home() / ".claude") / "commands"
+
+
+def install_user_commands() -> list[Path]:
+    """Copy the packaged user-level commands (/init-project) into Claude Code when missing.
+    Never overwrites a command the user already has. Returns the files written."""
+    dest_dir = claude_commands_dir()
+    written = []
+    for src in sorted(paths.USER_COMMANDS_DIR.glob("*.md")):
+        dest = dest_dir / src.name
+        if dest.exists():
+            continue
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest)
+        except OSError:
+            continue
+        written.append(dest)
+    return written
+
+
 def deny_rules(project: Path | None) -> list[str]:
     rules = ["Bash(sudo:*)"]
     bases = [""]

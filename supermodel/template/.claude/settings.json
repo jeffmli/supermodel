@@ -2,6 +2,7 @@
   "permissions": {
     "allow": [
       "Bash(python runner/run.py:*)",
+      "Bash(supermodel run:*)",
       "Bash(python runner/predict.py:*)",
       "Bash(python -m pytest modeling/tests:*)",
       "Bash(supermodel status)",

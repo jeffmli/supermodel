@@ -183,10 +183,10 @@ def test_custom_scaffold_contents(custom_fresh):
     assert "relative to the goal" in spec and "must sum to the goal" in spec
     assert "split a quarterly goal" in (root / "memory" / "brief.md").read_text()
     assert "Kind: custom" in memory.render_facts(root)
-    import nbformat
-    for name in ("_template.ipynb", "00-overview.ipynb"):
-        nb = nbformat.read(str(root / "eda" / name), as_version=4)
-        assert nb.cells[0].cell_type == "markdown" and "eval/cases/dev" in "".join(c.source for c in nb.cells)
+    from supermodel import eda
+    for name in ("_template.py", "00-overview.py"):
+        text = (root / "eda" / name).read_text()
+        assert text.startswith(eda.GENERIC_MARKER) and "app = marimo.App" in text and "eval/cases/dev" in text
     with pytest.raises(C.ConfigError, match="suggested"):
         C.validate_for_freeze(root)
     C.load(root)  # the drafted config is otherwise valid
@@ -210,7 +210,7 @@ def test_custom_configure_needs_primary_and_direction(tmp_path, anchor_env):
     with pytest.raises(ValueError, match="--task"):
         scaffold.configure(root, "custom", primary="x", direction="lower", task_type="regression")
     assert "kind: unset" in (root / "supermodel.yaml").read_text()  # nothing was written
-    assert not (root / "modeling").exists()
+    assert not (root / "modeling" / "base.py").exists()
 
 
 def test_custom_reconfigure_keeps_modeler_edits(custom_fresh):
@@ -224,7 +224,7 @@ def test_custom_reconfigure_keeps_modeler_edits(custom_fresh):
     (root / "memory" / "brief.md").write_text("# Project brief\nmy own words\n")
     (root / "eval" / "spec.md").write_text("# Evaluation spec\nedited\n")
     (root / "eval" / "evaluate.py").write_text(EVALUATOR)
-    nb = root / "eda" / "00-overview.ipynb"
+    nb = root / "eda" / "00-overview.py"
     nb.write_text(nb.read_text().replace("00 Overview", "00 Overview (edited)"))
     scaffold.configure(root, "custom", primary="goal_error", direction="higher", source="data/")
     new = yaml.safe_load(y.read_text())
@@ -243,7 +243,7 @@ def test_switch_kind_refuses_edited_overlay(tmp_path, anchor_env):
     root = tmp_path / "proj"
     root.mkdir()
     scaffold.init_blank(root, project_id="sw")
-    (root / "data").mkdir()
+    (root / "data").mkdir(exist_ok=True)
     frame("synth_regression").to_parquet(root / "data" / "d.parquet")
     scaffold.configure(root, "supervised", source="data/d.parquet", task_type="regression", target="y")
     base = root / "modeling" / "base.py"
