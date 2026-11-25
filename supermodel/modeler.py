@@ -214,6 +214,13 @@ def crown(root: Path, exp_id: str, reason: str) -> int:
         print(str(exc), file=sys.stderr)
         shutil.rmtree(staging, ignore_errors=True)
         return 1
+    # The kind hook may have run agent code (a refit, say): nothing it touched may be baked into the re-pin.
+    problems = integrity.verify(root)
+    if problems:
+        print("crown refused: pinned files changed while the champion was built; nothing was crowned:\n  "
+              + "\n  ".join(problems), file=sys.stderr)
+        shutil.rmtree(staging, ignore_errors=True)
+        return 2
     prev = json.loads((champ_dir / "champion.json").read_text()) if (champ_dir / "champion.json").exists() else None
     champ_dir.mkdir(exist_ok=True)
     hist = champ_dir / "history.tsv"
@@ -251,6 +258,15 @@ def _fmt_sd(sd) -> str:
 
 
 # ====================================================================== promote
+def _drop_holdout_outputs(champ_dir: Path) -> None:
+    """Remove whatever a refused promote's scorer left in champion/ (the holdout_* convention)."""
+    for p in champ_dir.glob("holdout_*"):
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+
+
 def promote(root: Path, args: list[str]) -> int:
     root = Path(root)
     if args:
@@ -287,25 +303,41 @@ def promote(root: Path, args: list[str]) -> int:
         print(f"promote failed, no holdout read counted: {exc}" if not isinstance(exc, RuntimeError) else str(exc),
               file=sys.stderr)
         return 1
+    # The scorer ran agent code (the champion's model or method): refuse if any pinned file changed,
+    # before anything is counted, written or re-pinned.
+    problems = integrity.verify(root)
+    if problems:
+        _drop_holdout_outputs(root / "champion")
+        print("promote refused: pinned files changed while the champion was scored; no holdout read counted:\n  "
+              + "\n  ".join(problems), file=sys.stderr)
+        return 2
     score = result["primary"]["value"]
     cv = float(champ["cv_metric"]["mean"])
     tol = float(cfg["promote"]["tolerance"])
     direction = C.direction(cfg)
     shortfall = (cv - score) if direction == "higher" else (score - cv)
-    passed = shortfall <= tol
+    failed_checks = [{"name": c.get("name"), "detail": c.get("detail", "")}
+                     for c in result.get("checks") or [] if c.get("passed") is False]
+    passed = shortfall <= tol and not failed_checks  # a violated check fails the read whatever the score
     champ["holdout_reads"] = int(champ.get("holdout_reads", 0)) + 1
     champ["holdout_result"] = {"value": score, "cv_mean": cv, "tolerance": tol, "passed": passed,
                                "read_at": now_iso(), "secondary": {k: v["value"] for k, v in result["secondary"].items()}}
+    if failed_checks:
+        champ["holdout_result"]["failed_checks"] = failed_checks
     champ["promoted"] = bool(passed)
     champ_path.write_text(json.dumps(champ, indent=2))
     n = champ["holdout_reads"]
+    checks_txt = ("Failed checks: " + "; ".join(f"{c['name']}" + (f" ({c['detail']})" if c["detail"] else "")
+                                                for c in failed_checks) + ". ") if failed_checks else ""
     log_decision(root, f"Holdout read #{n}: promote {champ['experiment']}",
                  f"Holdout {result['primary']['name']} {score:.4f} vs CV {cv:.4f} (tolerance {tol}): "
-                 f"{'PASSED' if passed else 'FAILED'}. The holdout confirms; it never chooses.")
+                 f"{'PASSED' if passed else 'FAILED'}. {checks_txt}The holdout confirms; it never chooses.")
     git_commit_paths(root, f"promote: {champ['experiment']} ({'passed' if passed else 'failed'})",
                      ["champion", "memory/decisions.md"])
     print(f"Holdout {result['primary']['name']} = {score:.4f} (CV {cv:.4f}, tolerance {tol}): "
           f"{'PASSED — promoted' if passed else 'FAILED — champion stays unpromoted'}")
+    for c in failed_checks:
+        print(f"  failed check on the holdout: {c['name']}" + (f": {c['detail']}" if c["detail"] else ""))
     max_reads = int(cfg["promote"]["max_holdout_reads"])
     if n > max_reads:
         print(f"WARNING: the holdout has been read {n} times (max_holdout_reads={max_reads}); it is wearing out.")

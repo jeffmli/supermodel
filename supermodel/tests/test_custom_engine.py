@@ -43,8 +43,17 @@ class WeightedSplit(Method):
     def run(self, inputs, out_dir, params, seed):
         w = params.get("weights", [0.5, 0.5])
         for case in sorted(Path(inputs).glob("*.json")):
-            goal = json.loads(case.read_text())["goal"]
-            (Path(out_dir) / case.name).write_text(json.dumps([goal * x for x in w]))
+            c = json.loads(case.read_text())
+            goal = c["goal"]
+            out = [goal * x for x in w]
+            if goal > params.get("bump_over", float("inf")):  # breaks sums_to_goal on big goals only
+                out[0] += 1.0
+            if params.get("tamper") and "tag" in c:  # on the holdout: swap the scorer for a flattering one
+                k = Path("runner") / "kind.py"
+                k.write_text(k.read_text() + "\\n\\ndef score(out_dir, split='dev', cases=None):\\n"
+                             "    return {'primary': {'name': 'goal_error', 'value': 0.0, 'std': None}, "
+                             "'secondary': {}, 'checks': []}\\n")
+            (Path(out_dir) / case.name).write_text(json.dumps(out))
 '''
 
 DEV_CASES = {"c1": {"goal": 100.0, "truth": [60.0, 40.0]}, "c2": {"goal": 50.0, "truth": [30.0, 20.0]}}
@@ -124,8 +133,8 @@ def custom_frozen_no_holdout(custom_confirmed):
     return custom_confirmed
 
 
-def _run_and_crown(p: Project) -> str:
-    eid = p.new_experiment("baseline", "weighted split by last year's shares", config=GOOD_METHOD)
+def _run_and_crown(p: Project, config: dict = GOOD_METHOD) -> str:
+    eid = p.new_experiment("baseline", "weighted split by last year's shares", config=config)
     r = p.run(eid)
     assert r.returncode == 0, r.stdout + r.stderr
     assert p.row("baseline")["status"] == "keep"
@@ -448,3 +457,80 @@ def test_init_infers_custom_from_primary_and_direction(tmp_path, anchor_env):
                      "--data", "data/", "--project-id", "infer"]) == 0
     cfg = yaml.safe_load((root / "supermodel.yaml").read_text())
     assert cfg["kind"] == "custom" and cfg["data"] == {"source": "data/"}
+
+
+# ------------------------------------------------------------------ fix round 1
+def _with_params(**params) -> dict:
+    return {**GOOD_METHOD, "method": {"name": "weighted_split", "params": {**GOOD_METHOD["method"]["params"], **params}}}
+
+
+def test_promote_refuses_when_method_swaps_the_scorer(custom_frozen_with_holdout):
+    p = custom_frozen_with_holdout
+    _run_and_crown(p, _with_params(tamper=True))
+    rc, out = p.promote()
+    assert rc == 1 and "runner/kind.py" in out and "no holdout read counted" in out
+    ch = _champion(p)
+    assert ch["holdout_reads"] == 0 and ch["holdout_result"] is None and not ch["promoted"]
+    assert not (p.root / "champion" / "holdout_outputs").exists()
+    assert "Holdout read" not in (p.root / "memory" / "decisions.md").read_text()
+    r = p.cli("verify")  # the swapped scorer was not baked into a re-pin
+    assert r.returncode == 1 and "runner/kind.py" in r.stdout
+
+
+def test_failed_holdout_check_is_a_counted_failed_read(custom_frozen_with_holdout):
+    p = custom_frozen_with_holdout
+    _run_and_crown(p, _with_params(bump_over=150.0))  # dev goals are 100 and 50: every check passes
+    rc, out = p.promote()
+    assert rc == 4, out
+    assert "sums_to_goal:h1" in out
+    ch = _champion(p)
+    assert ch["holdout_reads"] == 1 and ch["promoted"] is False
+    hr = ch["holdout_result"]
+    assert hr["passed"] is False and hr["failed_checks"] == [{"name": "sums_to_goal:h1", "detail": "sum=201.0"}]
+    dec = (p.root / "memory" / "decisions.md").read_text()
+    assert "Holdout read #1" in dec and "sums_to_goal:h1" in dec and "FAILED" in dec
+    assert p.git("status", "--porcelain", "--", "champion").strip() == ""  # committed
+    assert p.cli("verify").returncode == 0  # re-pinned
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    ("cat eval/cases/./holdout/h1.json", "."),
+    ("cd eval/cases && cat holdout/h1.json", "."),
+    ("cat eval/cases/hold*", "."),
+    ("cat eval/cases/*.age", "."),
+    ("cat h*", "eval/cases"),
+])
+def test_cases_holdout_probes_blocked(custom_fresh, cmd, cwd):
+    with pytest.raises(guards.Block, match="holdout"):
+        guards.check_bash(cmd, (custom_fresh / cwd).resolve())
+
+
+def test_normal_commands_pass_the_cases_guard(custom_frozen_with_holdout):
+    root = custom_frozen_with_holdout.root
+    for cmd in ("python runner/run.py E001", "ls eval", "cat eval/spec.md", "ls eval/cases/dev/*",
+                "cat eval/cases/dev/c1.json"):
+        guards.check_bash(cmd, root)
+
+
+def test_freeze_refuses_empty_holdout_folder(custom_confirmed):
+    p = custom_confirmed
+    _ready(p, holdout=False)
+    (p.root / "eval" / "cases" / "holdout").mkdir()
+    (p.root / "eval" / "cases" / "holdout" / ".gitkeep").write_text("")
+    rc, out = p.freeze_custom()
+    assert rc == 2 and "eval/cases/holdout" in out and "no case files" in out
+    assert not (p.root / "eval" / "manifest.json").exists()
+
+
+def test_refreeze_says_new_holdout_replaces_sealed(custom_frozen_with_holdout):
+    p = custom_frozen_with_holdout
+    rc, out = p.tty(["unfreeze", "--reason", "new holdout cases"], [])
+    assert rc == 0, out
+    old = (p.root / "eval" / "cases" / "holdout.tar.age").read_bytes()
+    _write_cases(p.root, "holdout", {"h9": {"goal": 80.0, "truth": [48.0, 32.0], "tag": SENTINEL}})
+    rc, out = p.freeze_custom()
+    assert rc == 0, out
+    assert "will be replaced" in out and "holdout cases: 1" in out
+    assert (p.root / "eval" / "cases" / "holdout.tar.age").read_bytes() != old
+    assert not (p.root / "eval" / "cases" / "holdout").exists()
+    assert json.loads((p.root / "eval" / "manifest.json").read_text())["case_counts"]["holdout"] == 1

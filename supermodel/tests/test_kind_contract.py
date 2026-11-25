@@ -217,3 +217,80 @@ def test_init_brief_without_kind_is_written(tmp_path, anchor_env):
     assert cli.main(["--root", str(root), "init", "--brief", str(tmp_path / "brief.md"), "--project-id", "b"]) == 0
     assert (root / "memory" / "brief.md").read_text() == "# Project brief\nrevenue targets by segment\n"
     assert "kind: unset" in (root / "supermodel.yaml").read_text()
+
+
+def _verify_changes_after(monkeypatch, n_clean: int):
+    """integrity.verify passes n_clean times, then reports a changed pinned file."""
+    from supermodel import modeler
+    calls = {"n": 0}
+
+    def verify(root):
+        calls["n"] += 1
+        return [] if calls["n"] <= n_clean else ["files: runner/kind.py changed since the pin"]
+    monkeypatch.setattr(modeler.integrity, "verify", verify)
+    return calls
+
+
+def test_promote_reverifies_after_the_kind_hook(tmp_path, monkeypatch, capsys):
+    from supermodel import modeler
+    root = _promotable(tmp_path, monkeypatch)
+
+    def score(self, root, *a, **k):
+        (root / "champion" / "holdout_predictions.parquet").write_text("x")
+        return {"primary": {"name": "rmse", "value": 1.0}, "secondary": {}, "checks": []}
+    monkeypatch.setattr(type(kinds.get("supervised")), "promote_score", score)
+    calls = _verify_changes_after(monkeypatch, 1)
+    before = (root / "champion" / "champion.json").read_text()
+    assert modeler.promote(root, []) == 2
+    assert calls["n"] == 2 and "runner/kind.py" in capsys.readouterr().err
+    assert (root / "champion" / "champion.json").read_text() == before
+    assert not (root / "champion" / "holdout_predictions.parquet").exists()
+    assert not (root / "memory" / "decisions.md").exists()
+
+
+def test_promote_failed_check_is_a_counted_read(tmp_path, monkeypatch, capsys):
+    from supermodel import modeler
+    root = _promotable(tmp_path, monkeypatch)
+    monkeypatch.setattr(modeler, "repin", lambda r, reason: 0)
+    monkeypatch.setattr(modeler, "git_commit_paths", lambda *a, **k: None)
+
+    def score(self, *a, **k):
+        return {"primary": {"name": "rmse", "value": 0.5}, "secondary": {},
+                "checks": [{"name": "ok", "passed": True, "detail": ""},
+                           {"name": "non_negative", "passed": False, "detail": "3 rows < 0"}]}
+    monkeypatch.setattr(type(kinds.get("supervised")), "promote_score", score)
+    assert modeler.promote(root, []) == 4  # better than CV, but a violated check fails the read
+    ch = json.loads((root / "champion" / "champion.json").read_text())
+    assert ch["holdout_reads"] == 1 and ch["promoted"] is False
+    assert ch["holdout_result"]["passed"] is False
+    assert ch["holdout_result"]["failed_checks"] == [{"name": "non_negative", "detail": "3 rows < 0"}]
+    assert "non_negative" in (root / "memory" / "decisions.md").read_text()
+
+
+def test_crown_reverifies_after_the_kind_hook(tmp_path, monkeypatch, capsys):
+    import yaml
+
+    from supermodel import modeler
+    from test_config import cfg as supervised_cfg
+    root = tmp_path / "proj"
+    exp = root / "experiments" / "E002-x"
+    exp.mkdir(parents=True)
+    (root / "eval").mkdir()
+    (root / "supermodel.yaml").write_text(yaml.safe_dump(supervised_cfg()))
+    (root / "eval" / "manifest.json").write_text(json.dumps({"eval_version": 1}))
+    (root / "experiments" / "ledger.tsv").write_text(
+        "id\tparent\tcommit\teval_version\tmodel\tmetric\tmetric_sd\tdelta_vs_best\tdelta_vs_champion\tstatus\t"
+        "runtime_s\tdescription\ttracking_url\nE002\t\tabc1234\t1\tlinear\t1.0\t0.1\t\t\tkeep\t1.0\tx\t\n")
+    (exp / "results.json").write_text(json.dumps({"commit": "abc1234", "metric": {"primary": {
+        "name": "rmse", "value": 1.0, "std": 0.1}}}))
+    (exp / "config.yaml").write_text("seed: 1\n")
+    monkeypatch.setattr(modeler, "require_terminal", lambda cmd: None)
+
+    def crown(self, root, exp_dir, results, manifest, staging):
+        (staging / "model").mkdir()
+        return {}
+    monkeypatch.setattr(type(kinds.get("supervised")), "crown", crown)
+    calls = _verify_changes_after(monkeypatch, 1)
+    assert modeler.crown(root, "E002", "why") == 2
+    assert calls["n"] == 2 and "runner/kind.py" in capsys.readouterr().err
+    assert not (root / "champion").exists() and not (root / ".champion_staging").exists()

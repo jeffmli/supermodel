@@ -7,6 +7,7 @@ protection. Every function here is a no-op outside a Supermodel project.
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -25,8 +26,39 @@ HOLDOUT = re.compile(r"holdout\.(X|y)\.age|holdout\.tar\.age|cases/holdout|holdo
 SEGMENT_SPLIT = re.compile(r"\s*(?:;|&&|\|\||\||\n)\s*")
 
 
+HOLDOUT_REASON = "the holdout is read only by `supermodel promote`"
+GLOB_CHARS = set("*?[{")
+SEALED_NAMES = ("holdout", "holdout.tar.age")
+
+
 class Block(Exception):
     pass
+
+
+def _check_cases_probe(command: str, cwd: Path, root: Path) -> None:
+    """Projects with eval/cases (custom kind): block any mention of 'holdout', however the path is
+    spelled, and any glob that could expand to eval/cases/holdout*, following `cd` within the command."""
+    if "holdout" in command.lower():
+        raise Block(HOLDOUT_REASON)
+    here = cwd
+    for seg in SEGMENT_SPLIT.split(command):
+        toks = _tokens(seg)
+        if not toks:
+            continue
+        if toks[0] == "cd":
+            if len(toks) > 1:
+                here = _resolve(toks[1], here)
+            continue
+        for t in toks[1:]:
+            if not GLOB_CHARS & set(t):
+                continue
+            try:
+                rel = _resolve(t, here).relative_to(root.resolve(strict=False)).parts
+            except ValueError:
+                continue
+            if len(rel) >= 3 and fnmatch.fnmatchcase("eval", rel[0]) and fnmatch.fnmatchcase("cases", rel[1]) and \
+                    ("{" in rel[2] or any(fnmatch.fnmatchcase(n, rel[2]) for n in SEALED_NAMES)):
+                raise Block(HOLDOUT_REASON)
 
 
 # ------------------------------------------------------------------ path classification
@@ -86,7 +118,9 @@ def check_bash(command: str, cwd: Path) -> None:
         raise Block("freeze, pin, crown, promote, unfreeze and install are run by the modeler in their own terminal. "
                     "Tell them the exact command instead.")
     if HOLDOUT.search(command):
-        raise Block("the holdout is read only by `supermodel promote`")
+        raise Block(HOLDOUT_REASON)
+    if (root / "eval" / "cases").exists():
+        _check_cases_probe(command, cwd, root)
     for seg in SEGMENT_SPLIT.split(command):
         if not seg.strip():
             continue
@@ -150,7 +184,7 @@ def check_file_tool(tool: str, tool_input: dict, cwd: Path) -> None:
         return
     if tool == "Read" or tool == "Grep" or tool == "Glob":
         if HOLDOUT.search(str(p)) or (p.name.startswith("holdout.") and _under(p, root / "eval")):
-            raise Block("the holdout is read only by `supermodel promote`")
+            raise Block(HOLDOUT_REASON)
         return
     reason = protected_reason(p, root, _is_frozen(root))
     if reason:

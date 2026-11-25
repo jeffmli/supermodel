@@ -244,6 +244,10 @@ def freeze(root: Path, cfg: dict) -> int:
               file=sys.stderr)
         return 2
     holdout_dir, sealed = root / HOLDOUT_DIR, root / SEALED
+    if holdout_dir.is_dir() and _count_cases(holdout_dir) == 0:
+        print(f"freeze refused: {HOLDOUT_DIR}/ has no case files. Add the holdout cases, or delete the folder "
+              "to freeze without a holdout.", file=sys.stderr)
+        return 2
     has_holdout = holdout_dir.is_dir() or sealed.exists()
     if has_holdout and not cfg.get("promote"):
         print("freeze refused: there are holdout cases but supermodel.yaml has no promote section "
@@ -255,6 +259,8 @@ def freeze(root: Path, cfg: dict) -> int:
     hold_txt = (f"{n_hold} (encrypted at freeze, then the plaintext is deleted)" if holdout_dir.is_dir()
                 else "sealed at an earlier freeze (kept as is)" if sealed.exists() else "0 (promote unavailable)")
     print(f"dev cases: {n_dev}\nholdout cases: {hold_txt}")
+    if holdout_dir.is_dir() and sealed.exists():
+        print(f"The sealed holdout ({SEALED}) will be replaced by the cases in {HOLDOUT_DIR}/.")
     print("evaluation: " + json.dumps(cfg["evaluation"], indent=2))
     ans = input("Review the summary above. Type 'freeze' to freeze the evaluation design: ").strip()
     if ans != "freeze":
@@ -354,7 +360,12 @@ def has_holdout(manifest: dict) -> bool:
 # ====================================================================== promote
 def promote_score(root: Path, champion: dict, manifest: dict, passphrase: str) -> dict:
     """Decrypt the holdout cases into a temp dir outside the project, run the champion's
-    method on them in a subprocess, score in process, and keep only the method's outputs."""
+    method on them in a subprocess, score in process, and keep only the method's outputs.
+
+    The scorer (runner/kind.py, eval/evaluate.py) is imported before the method runs, and the
+    pin is re-verified after it, so method code cannot swap the scorer this process uses.
+    Failed checks are returned in the result (core counts them as a failed read)."""
+    from supermodel import integrity
     from supermodel.modeler import _import_project, decrypt
     root = Path(root)
     try:
@@ -363,6 +374,15 @@ def promote_score(root: Path, champion: dict, manifest: dict, passphrase: str) -
         raise PromoteUnavailable("promote refused: wrong passphrase or corrupt holdout.") from None
     with tempfile.TemporaryDirectory(prefix="supermodel-promote-") as tmp:
         tmp = Path(tmp)
+        # Import the pinned scorer from source (never from project bytecode) while it is still
+        # the verified version: before any agent code runs.
+        old_prefix = sys.pycache_prefix
+        sys.pycache_prefix = str(tmp / "pycache-score")
+        try:
+            K = _import_project(root, "runner.kind")
+            _import_project(root, "eval.evaluate")
+        finally:
+            sys.pycache_prefix = old_prefix
         _extract(blob, tmp)
         cases, out = tmp / "cases", tmp / "out"
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=str(tmp / "pycache-worker"))
@@ -374,18 +394,11 @@ def promote_score(root: Path, champion: dict, manifest: dict, passphrase: str) -
             msg = json.loads(err.read_text())["error"] if err.exists() else (r.stderr.strip() or f"exit {r.returncode}")
             raise RuntimeError(f"promote failed, no holdout read counted: the champion's method failed on the "
                                f"holdout cases: {msg}")
-        # Import the pinned scorer from source, never from bytecode the method could have written.
-        old_prefix = sys.pycache_prefix
-        sys.pycache_prefix = str(tmp / "pycache-score")
-        try:
-            K = _import_project(root, "runner.kind")
-            result = K.score(out, split="holdout", cases=cases)
-        finally:
-            sys.pycache_prefix = old_prefix
-        failed = next((c for c in result.get("checks") or [] if c.get("passed") is False), None)
-        if failed:
-            raise RuntimeError(f"promote failed, no holdout read counted: holdout check {failed['name']} failed"
-                               + (f": {failed['detail']}" if failed.get("detail") else ""))
+        problems = integrity.verify(root)
+        if problems:
+            raise RuntimeError("promote refused, no holdout read counted: pinned files changed while the "
+                               "champion's method ran:\n  " + "\n  ".join(problems))
+        result = K.score(out, split="holdout", cases=cases)
         dest = root / "champion" / "holdout_outputs"
         if dest.exists():
             shutil.rmtree(dest)
