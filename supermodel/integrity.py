@@ -3,8 +3,10 @@
 The pin file (root-owned, 0444, outside the repo) holds sha256 hashes of:
   * every file in eval/ (including manifest.json)
   * the canonicalized task/split/holdout/metric/keep_rule/promote sections of supermodel.yaml
-  * runner/run.py, runner/ledger.py, and the kind's runner/kind.py and runner/data.py
-    (optional: hashed when present, or when the pin already lists them)
+  * every file under runner/ except the agent-editable ones (train.py, predict.py,
+    CLAUDE.md): run.py and ledger.py always, the kind's kind.py and data.py, and any
+    other file, so a runner/kind/ package or a runner/ledger.*.so that would shadow a
+    pinned module on import is a mismatch
   * champion/champion.json
   * the installed guard hook scripts
 """
@@ -21,6 +23,14 @@ PINNED_RUNNER = ("runner/run.py", "runner/ledger.py")
 # Hashed when the file exists, or when the pin already lists it (so deleting a pinned
 # file is a mismatch, while a pin from before the file existed still verifies).
 OPTIONAL_PINNED = ("runner/kind.py", "runner/data.py")
+# The only runner/ files the agent may change without a re-pin. Every other file under
+# runner/ is hashed: a same-named package or compiled extension would otherwise shadow
+# a pinned module on import while the pinned file itself stays untouched.
+RUNNER_AGENT_EDITABLE = ("runner/train.py", "runner/predict.py", "runner/CLAUDE.md")
+# Pins made before the whole of runner/ was hashed never listed runner/__init__.py. An
+# empty one runs no code, so it is skipped while empty and unpinned (legacy pins verify);
+# any content in it is a mismatch.
+RUNNER_INIT = "runner/__init__.py"
 IGNORED_PARTS = {"__pycache__", ".DS_Store"}
 
 
@@ -56,6 +66,16 @@ def hook_files() -> list[Path]:
     return sorted(d.glob("*.py")) if d.exists() else []
 
 
+def runner_files(root: Path) -> list[Path]:
+    """Every file under runner/ that the pin covers (all but the agent-editable ones)."""
+    rd = Path(root) / "runner"
+    if not rd.exists():
+        return []
+    return sorted(p for p in rd.rglob("*")
+                  if p.is_file() and not (set(p.relative_to(root).parts) & IGNORED_PARTS)
+                  and p.relative_to(root).as_posix() not in RUNNER_AGENT_EDITABLE)
+
+
 def compute_hashes(root: Path, pinned: dict | None = None) -> dict:
     """Current hashes. `pinned` (the pin's hashes, from verify) decides which optional
     runner files are included even when absent; without it, only those that exist."""
@@ -64,14 +84,16 @@ def compute_hashes(root: Path, pinned: dict | None = None) -> dict:
     h: dict = {"files": {}, "config_sections": {}, "hooks": {}}
     for p in eval_files(root):
         h["files"][str(p.relative_to(root))] = sha256_file(p)
+    for p in runner_files(root):
+        rel = p.relative_to(root).as_posix()
+        if rel == RUNNER_INIT and rel not in pinned_files and p.stat().st_size == 0:
+            continue
+        h["files"][rel] = sha256_file(p)
     for rel in PINNED_RUNNER:
-        p = root / rel
-        h["files"][rel] = sha256_file(p) if p.exists() else "absent"
+        if rel not in h["files"]:
+            h["files"][rel] = "absent"
     for rel in OPTIONAL_PINNED:
-        p = root / rel
-        if p.exists():
-            h["files"][rel] = sha256_file(p)
-        elif rel in pinned_files:
+        if rel not in h["files"] and rel in pinned_files:
             h["files"][rel] = "absent"
     champ = root / "champion" / "champion.json"
     h["files"]["champion/champion.json"] = sha256_file(champ) if champ.exists() else "absent"

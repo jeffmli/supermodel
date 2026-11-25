@@ -180,7 +180,7 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
     tmp = Path(tempfile.mkdtemp(prefix=f"{eid}-", dir=exp_dir))
     log_lines = [f"experiment {exp_dir.name} commit {commit} eval_version {version}"]
     t0 = time.time()
-    status, error, result, info = None, None, None, None
+    status, error, result, info, failed_checks = None, None, None, None, None
     try:
         rc, out = run_worker(exp_dir.name, tmp, timeout_s, log_lines)
         log_lines.append(out)
@@ -193,7 +193,9 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
         result = K.score(tmp, split="dev")
         failed = next((c for c in result.get("checks") or [] if c.get("passed") is False), None)
         if failed:
-            raise RuntimeError(f"check failed: {failed.get('name')}: {failed.get('detail')}")
+            failed_checks, result = result.get("checks"), None  # a crash row carries no score
+            detail = failed.get("detail")
+            raise RuntimeError(f"check failed: {failed.get('name')}" + (f": {detail}" if detail else ""))
     except Exception as exc:  # noqa: BLE001 - any failure is a crash row, never a score
         status, error = "crash", f"{type(exc).__name__}: {exc}" if not isinstance(exc, RuntimeError) else str(exc)
         log_lines.append(f"CRASH: {error}")
@@ -227,6 +229,8 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
         "delta_vs_best": d_best, "delta_vs_champion": d_champ, "best_at_run": best["id"] if best else None,
         "runtime_s": runtime, "error": error,
     }
+    if failed_checks is not None:
+        results["checks"] = failed_checks  # for diagnosis; the score itself is withheld
     (exp_dir / "results.json").write_text(json.dumps(results, indent=2, default=str))
     (exp_dir / "run.log").write_text("\n".join(log_lines) + "\n")
     L.append({"id": eid, "parent": exp_cfg.get("parent") or "", "commit": commit, "eval_version": version,

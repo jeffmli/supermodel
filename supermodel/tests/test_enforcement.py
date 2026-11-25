@@ -108,6 +108,9 @@ def test_legacy_pin_without_kind_file_verifies(tampered, monkeypatch):
     kind_file.chmod(0o644)
     kind_file.unlink()
     pin["hashes"]["files"].pop("runner/kind.py")
+    # exactly what a pin from before this change listed under runner/
+    assert {k for k in pin["hashes"]["files"] if k.startswith("runner/")} == {
+        "runner/run.py", "runner/ledger.py", "runner/data.py"}
     write_pin(root, pin)
     try:
         assert integrity.verify(root) == []
@@ -118,6 +121,27 @@ def test_legacy_pin_without_kind_file_verifies(tampered, monkeypatch):
 def test_deleted_pinned_kind_file_is_detected(tampered):
     (tampered.root / "runner" / "kind.py").unlink()
     assert "runner/kind.py" in verify(tampered).stdout
+
+
+def test_shadowing_kind_package_is_detected(tampered):
+    """A runner/kind/ package would be imported instead of the pinned runner/kind.py."""
+    pkg = tampered.root / "runner" / "kind"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    assert "runner/kind/__init__.py" in verify(tampered).stdout
+
+
+def test_shadowing_compiled_extension_is_detected(tampered):
+    """A compiled extension is imported before the pinned runner/ledger.py."""
+    (tampered.root / "runner" / "ledger.cpython-312-darwin.so").write_bytes(b"\x00not really an extension")
+    assert "runner/ledger.cpython-312-darwin.so" in verify(tampered).stdout
+
+
+def test_editing_agent_editable_runner_file_is_not_a_pin_problem(tampered):
+    f = tampered.root / "runner" / "train.py"
+    f.write_text(f.read_text() + "\n# tweak\n")
+    r = verify(tampered)
+    assert r.returncode == 0 and "runner/train.py" not in r.stdout
 
 
 def test_edited_champion_is_detected(tampered):
