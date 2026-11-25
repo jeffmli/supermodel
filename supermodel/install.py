@@ -28,7 +28,9 @@ def deny_rules(project: Path | None) -> list[str]:
                   f"Edit({b}eval/**)", f"Write({b}eval/**)",
                   f"Edit({b}champion/**)", f"Write({b}champion/**)",
                   f"Edit({b}experiments/ledger.tsv)", f"Write({b}experiments/ledger.tsv)",
-                  f"Read({b}eval/splits/holdout.*)"]
+                  f"Read({b}eval/splits/holdout.*)", f"Read({b}eval/cases/holdout/**)",
+                  f"Read({b}eval/cases/holdout.tar.age)", f"Read({b}champion/holdout_*)",
+                  f"Read({b}champion/holdout_*/**)"]
     return list(dict.fromkeys(rules))
 
 

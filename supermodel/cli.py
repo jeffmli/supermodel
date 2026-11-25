@@ -85,10 +85,16 @@ def cmd_profile(a):
 
 def cmd_check(a):
     from supermodel import config as C
+    from supermodel import kinds
+    root = _root(a)
     try:
-        C.validate_for_freeze(_root(a))
+        cfg = C.validate_for_freeze(root)
     except C.ConfigError as exc:
         print(f"Not ready to freeze: {exc}")
+        return 1
+    blockers = kinds.for_config(cfg).freeze_blockers(root)
+    if blockers:
+        print("Not ready to freeze:\n  " + "\n  ".join(blockers))
         return 1
     print("supermodel.yaml is complete. The modeler can run `supermodel freeze` in their terminal.")
     return 0
@@ -192,18 +198,19 @@ def _add_kind_flags(p) -> None:
 
 
 def build_parser():
+    from supermodel import kinds
     ap = argparse.ArgumentParser(prog="supermodel")
     ap.add_argument("--root", help="project root (default: search upward from cwd)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("init", help="create a blank project (kind flags also configure it in one step)")
     _add_kind_flags(p)
-    p.add_argument("--kind", choices=["supervised", "custom"])
+    p.add_argument("--kind", choices=kinds.NAMES)
     p.add_argument("--project-id")
     p.set_defaults(fn=cmd_init)
 
     p = sub.add_parser("configure", help="set the project's kind and config (run by /setup; repeatable until freeze)")
-    p.add_argument("--kind", required=True, choices=["supervised", "custom"])
+    p.add_argument("--kind", required=True, choices=kinds.NAMES)
     p.add_argument("--force", action="store_true", help="switch kind even if overlay files were edited or the ledger has rows")
     _add_kind_flags(p)
     p.set_defaults(fn=cmd_configure)

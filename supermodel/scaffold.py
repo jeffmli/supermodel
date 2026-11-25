@@ -245,6 +245,7 @@ def init_project(root: Path, *, kind: str | None = None, project_id: str | None 
 
 INSTALL_STEPS = """Next steps for the modeler (in your own terminal):
   1. Install the guards once per machine:   sudo supermodel install --project "{root}"
-  2. Review supermodel.yaml: accept or edit each suggested split/holdout/metric and delete its '# suggested:' marker.
-  3. Freeze and pin:                        supermodel freeze && sudo supermodel pin --reason "initial freeze"
+  2. Review supermodel.yaml: accept or edit every value marked '# suggested:' and delete each marker.
+  3. Finish anything marked SUPERMODEL_TODO under eval/ (if any); `supermodel check` lists what is left.
+  4. Freeze and pin:                        supermodel freeze && sudo supermodel pin --reason "initial freeze"
 """

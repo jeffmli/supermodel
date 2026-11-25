@@ -28,10 +28,17 @@ from supermodel.util import git_commit_paths, log_decision, now_iso, require_ter
 from supermodel.kinds.supervised.kind import champion_iterations, load_holdout, write_frozen  # noqa: E402,F401
 
 
+def project_on_path(root: Path) -> None:
+    """Put the project root LAST on sys.path (and nowhere else, including a '' or cwd entry that
+    resolves to it): `runner`, `eval` and `modeling` still import from the project, but an
+    agent-written root-level module (numpy.py, sklearn.py) never shadows an installed one."""
+    real = os.path.realpath(root)
+    sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.getcwd()) != real]
+    sys.path.append(real)
+
+
 def _import_project(root: Path, module: str):
-    root = str(Path(root).resolve())
-    if root not in sys.path:
-        sys.path.insert(0, root)
+    project_on_path(root)
     return importlib.import_module(module)
 
 
@@ -127,12 +134,19 @@ def pin(root: Path, reason: str, *, log: bool = True) -> int:
     return 0
 
 
+def repin_command(root: Path, reason: str) -> list[str]:
+    """The root-run pin command. `-I` keeps the cwd, PYTHON* variables and user site-packages off
+    sys.path, so an agent-written `supermodel/` package in the project never runs as root."""
+    return ["sudo", sys.executable, "-I", "-m", "supermodel.cli", "--root", str(Path(root).resolve()),
+            "pin", "--reason", reason]
+
+
 def repin(root: Path, reason: str) -> int:
     """Re-pin after crown/promote. Escalates with sudo outside test mode."""
     if paths.test_mode() or paths.is_root():
         return pin(root, reason)
     print("Re-pinning requires sudo:")
-    return subprocess.call(["sudo", sys.executable, "-m", "supermodel.cli", "pin", "--reason", reason], cwd=root)
+    return subprocess.call(repin_command(root, reason), cwd="/")
 
 
 # ====================================================================== crown
@@ -293,6 +307,11 @@ def promote(root: Path, args: list[str]) -> int:
     if not kind.has_holdout(manifest):
         print("promote refused: this project has no holdout to score the champion on.", file=sys.stderr)
         return 2
+    try:
+        kind.check_promote(root, champ)
+    except PromoteUnavailable as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     passphrase = _ask_passphrase(confirm=False)
     try:
         result = kind.promote_score(root, champ, manifest, passphrase)
@@ -355,13 +374,19 @@ def unfreeze(root: Path, reason: str) -> int:
         print("eval/ is not frozen.", file=sys.stderr)
         return 2
     version = int(json.loads(mp.read_text())["eval_version"])
+    # Resolve the kind first: a broken supermodel.yaml must not leave eval/ writable and still frozen.
+    try:
+        kind = kinds.for_config(C.parse(C.read_text(root)))
+    except (kinds.KindNotSet, ValueError, OSError) as exc:  # ConfigError is a ValueError
+        print(f"unfreeze refused, nothing changed: {exc}", file=sys.stderr)
+        return 2
     ev = root / "eval"
     if paths.is_root():
         owner = os.environ.get("SUDO_UID")
         if owner:
             subprocess.run(["chown", "-R", owner, str(ev)], check=True)
     _make_writable(ev)
-    kinds.for_config(C.parse(C.read_text(root))).unfreeze(root)
+    kind.unfreeze(root)
     mp.unlink()
     (ev / ".next_version").write_text(str(version + 1))
     cp = root / "champion" / "champion.json"

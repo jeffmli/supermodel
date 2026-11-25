@@ -1,6 +1,7 @@
 """A revenue-breakdown toy for the custom kind: split a quarterly goal across segments.
 
-Cases are JSON files; methods write one JSON per case into outputs/; the evaluator scores the
+Cases are JSON files split into inputs/ (goal and history) and answers/ (the realised split);
+methods see only inputs/ and write one JSON per case into outputs/; the evaluator scores the
 mean absolute percentage error against the next-quarter linear-trend split. Everything is
 deterministic and independent of the experiment seed.
 """
@@ -22,9 +23,11 @@ def _trend_next(values: list[float]) -> float:
 
 
 def make_cases(dest: Path, n: int, seed: int) -> None:
-    """Write case_###.json: {"goal", "history": {segment: [8 values]}, "actual": {segment: float}}."""
+    """Write a split folder: inputs/case_###.json {"goal", "history": {segment: [8 values]}} (what
+    methods see) and answers/case_###.json {"actual": {segment: float}} (what only the evaluator sees)."""
     dest = Path(dest)
-    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "inputs").mkdir(parents=True, exist_ok=True)
+    (dest / "answers").mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
     for i in range(n):
         scale = rng.uniform(0.8, 1.5)
@@ -36,7 +39,8 @@ def make_cases(dest: Path, n: int, seed: int) -> None:
         goal = round(sum(nxt.values()) * rng.uniform(1.02, 1.08), 4)
         total = sum(nxt.values())
         actual = {seg: v / total * goal for seg, v in nxt.items()}
-        (dest / f"case_{i:03d}.json").write_text(json.dumps({"goal": goal, "history": history, "actual": actual}))
+        (dest / "inputs" / f"case_{i:03d}.json").write_text(json.dumps({"goal": goal, "history": history}))
+        (dest / "answers" / f"case_{i:03d}.json").write_text(json.dumps({"actual": actual}))
 
 
 REVENUE_METHODS = '''"""Test methods for the revenue-breakdown toy. Deterministic, independent of the seed."""
@@ -104,6 +108,14 @@ class Crashing(Method):
 class Silent(Method):
     def run(self, inputs, out_dir, params, seed):
         return None
+
+
+@register_method("sleeper")
+class Sleeper(Method):
+    def run(self, inputs, out_dir, params, seed):
+        import time
+        _write(out_dir, "partial", {})
+        time.sleep(30)
 '''
 
 REVENUE_EVALUATOR = '''"""Frozen evaluator for the revenue-breakdown toy."""
@@ -117,10 +129,10 @@ from eval import helpers
 
 def evaluate(out_dir, split="dev", cases=None):
     errs, sums_ok, non_neg = [], True, True
-    for f in sorted(Path(cases).glob("case_*.json")):
+    for f in sorted((Path(cases) / "inputs").glob("case_*.json")):
         case = json.loads(f.read_text())
+        actual = json.loads((Path(cases) / "answers" / f.name).read_text())["actual"]
         pred = json.loads((Path(out_dir) / f.name).read_text())
-        actual = case["actual"]
         errs.append(sum(abs(pred[s] - actual[s]) / abs(actual[s]) for s in actual) / len(actual))
         sums_ok = sums_ok and abs(sum(pred.values()) - case["goal"]) <= 1e-6 * case["goal"]
         non_neg = non_neg and all(v >= 0 for v in pred.values())

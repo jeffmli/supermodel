@@ -72,7 +72,7 @@ def render_facts(root: Path) -> str:
         frozen = f"eval v{m['eval_version']} frozen {m['frozen_at'][:10]}" if m else "eval not frozen yet"
         lines += kinds.for_config(cfg).describe(cfg, frozen)
     b = f["best"]
-    lines.append(f"Best: {b['id']} — {b['metric']} ± {b['metric_sd']} ({_exp_desc(root, b['id'], cfg)})"
+    lines.append(f"Best: {b['id']} — {b['metric']} ± {b['metric_sd'] or 'n/a'} ({_exp_desc(root, b['id'], cfg)})"
                  if b else "Best: none yet")
     ch = f["champion"]
     if ch:

@@ -54,8 +54,9 @@ class CustomProject(Project):
         from supermodel.experiments import find
         return find(self.root, eid)
 
-    def method_experiment(self, method: str, hypothesis: str, seed: int = 42, parent: str | None = None) -> str:
-        cfg = {"method": {"name": method, "params": {}}, "seed": seed}
+    def method_experiment(self, method: str, hypothesis: str, seed: int = 42, parent: str | None = None,
+                          **extra) -> str:
+        cfg = {"method": {"name": method, "params": {}}, "seed": seed, **extra}
         from supermodel import experiments
         d = experiments.create(self.root, hypothesis, parent=parent, config=cfg)
         return d.name.split("-")[0]
@@ -74,9 +75,10 @@ def custom_flow(base: Path, name: str, with_holdout: bool) -> CustomProject:
              ("broken_sum", "proportional times 1.1", 42, "E001"),
              ("crashing", "a method that raises", 42, "E001"),
              ("silent", "a method that writes nothing", 42, "E001"),
-             ("trend", "trend with seed 7", 7, "E002")]
-    for method, hyp, seed, parent in steps:
-        eid = p.method_experiment(method, hyp, seed, parent)
+             ("trend", "trend with seed 7", 7, "E002"),
+             ("sleeper", "a method that outlives its timeout", 42, "E001", {"timeout_s": 1})]
+    for method, hyp, seed, parent, *extra in steps:
+        eid = p.method_experiment(method, hyp, seed, parent, **(extra[0] if extra else {}))
         p.run(eid)
     rc, out = p.crown("E002", "best split on the dev cases")
     if rc != 0:

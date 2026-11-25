@@ -1,15 +1,17 @@
 """The custom kind's runner seam. Pinned.
 
-runner/run.py calls the same three names in every kind:
+runner/run.py calls the same names in every kind:
 
+    preload() -> None   # import everything score() needs, before any worker runs
     produce(exp_id, out_dir, config_file=None, inputs=None) -> info   # writes out_dir/info.json
     score(out_dir, split="dev", cases=None) -> normalized result
     model_name(exp_cfg) -> str
 
     python -m runner.kind produce --config E014 --out DIR [--config-file PATH] [--inputs PATH]
 
-Custom: produce runs the registered Method and writes out_dir/outputs; score runs
-eval/evaluate.py on those outputs and validates the result.
+Custom: produce runs the registered Method on the cases' inputs/ (never their answers/) and
+writes out_dir/outputs; score runs eval/evaluate.py on those outputs with the split's folder
+(eval/cases/<split>, holding inputs/ and answers/) and validates the result.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+    sys.path.append(str(ROOT))  # last: a root-level module never shadows an installed one
 
 
 class ResultError(ValueError):
@@ -37,10 +39,7 @@ def _find_experiment(exp_id: str, root: Path) -> Path:
     return hits[0]
 
 
-def _default_inputs(root: Path) -> Path | None:
-    dev = root / "eval" / "cases" / "dev"
-    if dev.exists():
-        return dev
+def _data_source(root: Path) -> Path | None:
     if not (root / "supermodel.yaml").is_file():
         return None
     from supermodel import config as C
@@ -49,6 +48,27 @@ def _default_inputs(root: Path) -> Path | None:
         return None
     p = Path(src)
     return p if p.is_absolute() else root / p
+
+
+def _default_inputs(root: Path) -> Path | None:
+    """What the method reads: the dev cases' inputs/ (never their answers/), else data.source."""
+    dev = root / "eval" / "cases" / "dev" / "inputs"
+    return dev if dev.is_dir() else _data_source(root)
+
+
+def _default_cases(root: Path, split: str) -> Path | None:
+    """What the evaluator reads: the split's folder (inputs/ and answers/); for dev without
+    cases, data.source."""
+    d = root / "eval" / "cases" / split
+    if split != "dev" or (d / "inputs").is_dir():
+        return d
+    return _data_source(root)
+
+
+def preload() -> None:
+    """Import what score() uses while only verified code has run in this process."""
+    import eval.evaluate  # noqa: F401
+    from supermodel import config  # noqa: F401
 
 
 def produce(exp_id: str, out_dir: Path, config_file: Path | None = None, inputs: Path | None = None) -> dict:
@@ -133,7 +153,7 @@ def score(out_dir: Path, split: str = "dev", cases: Path | None = None) -> dict:
     cfg = C.load(ROOT, complete=True)
     manifest = json.loads((ROOT / "eval" / "manifest.json").read_text())
     if cases is None:
-        cases = _default_inputs(ROOT) if split == "dev" else ROOT / "eval" / "cases" / split
+        cases = _default_cases(ROOT, split)
     raw = evaluate(Path(out_dir) / "outputs", split, cases)
     return normalize(raw, cfg, manifest, split)
 

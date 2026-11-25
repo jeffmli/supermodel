@@ -164,3 +164,25 @@ def test_copy_template_overlays_kind(tmp_path):
     assert (tmp_path / "runner" / "run.py").exists()          # core
     assert (tmp_path / "modeling" / "base.py").exists()       # overlay
     assert "model class" in (tmp_path / "CLAUDE.md").read_text()
+
+
+def test_repin_runs_isolated_from_the_project(tmp_path, monkeypatch):
+    """The sudo re-pin must not import from the project: `-I`, a neutral cwd and an explicit --root."""
+    from supermodel import modeler, paths
+    calls = []
+    monkeypatch.setattr(paths, "test_mode", lambda: False)
+    monkeypatch.setattr(paths, "is_root", lambda: False)
+    monkeypatch.setattr(modeler.subprocess, "call", lambda cmd, **kw: calls.append((cmd, kw)) or 0)
+    assert modeler.repin(tmp_path, "crown E001") == 0
+    (cmd, kw), = calls
+    assert cmd[:5] == ["sudo", sys.executable, "-I", "-m", "supermodel.cli"]
+    assert cmd[5:7] == ["--root", str(tmp_path.resolve())] and cmd[7:] == ["pin", "--reason", "crown E001"]
+    assert kw["cwd"] == "/"
+    from supermodel import cli
+    a = cli.build_parser().parse_args(cmd[5:])  # --root is a global flag the pin command accepts
+    assert a.root == str(tmp_path.resolve()) and a.fn is cli.cmd_pin
+
+
+def test_install_steps_are_kind_neutral():
+    assert "split/holdout/metric" not in scaffold.INSTALL_STEPS
+    assert "# suggested:" in scaffold.INSTALL_STEPS and "SUPERMODEL_TODO" in scaffold.INSTALL_STEPS

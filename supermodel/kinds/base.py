@@ -65,6 +65,14 @@ class Kind:
     def has_holdout(self, manifest: dict) -> bool:
         raise NotImplementedError
 
+    def check_promote(self, root: Path, champion: dict) -> None:
+        """Refuse a promote before the passphrase is asked (raise PromoteUnavailable). Optional."""
+
+    def freeze_blockers(self, root: Path) -> list[str]:
+        """Why the project is not ready to freeze beyond the config (unfinished files, missing
+        cases). Shown by `supermodel check`. Optional."""
+        return []
+
     def promote_score(self, root: Path, champion: dict, manifest: dict, passphrase: str) -> dict:
         """Score the champion on the holdout; return the normalized result
         ({"primary": {"name", "value"}, "secondary": {name: {"value"}}}). Raises PromoteUnavailable."""

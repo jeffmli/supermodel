@@ -355,10 +355,15 @@ def promote_score(root: Path, champion: dict, manifest: dict, passphrase: str) -
     import pandas as pd
 
     from supermodel.modeler import _import_project, _parquet_bytes
+    from supermodel.util import stray_changes, worktree_changes
     try:
         hold_X, hold_y = load_holdout(root, passphrase)
     except Exception:  # noqa: BLE001
         raise PromoteUnavailable("promote refused: wrong passphrase or corrupt holdout.") from None
+    # The scorer is imported (root last on sys.path) before the champion's code runs, so
+    # nothing that code writes (a root-level module, an edited eval file) reaches this process.
+    ev = _import_project(root, "eval.evaluate")
+    before = worktree_changes(root)
     # The child process sees only the holdout features; the target stays in this process.
     meta_cols = [c for c in manifest["meta_columns"] if c in hold_X.columns]
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -367,8 +372,11 @@ def promote_score(root: Path, champion: dict, manifest: dict, passphrase: str) -
                        cwd=root, input=_parquet_bytes(hold_X), capture_output=True, env=env)
     if r.returncode != 0:
         raise RuntimeError("champion prediction failed:\n" + r.stderr.decode())
+    stray = stray_changes(root, before)
+    if stray:
+        raise RuntimeError("promote refused, no holdout read counted: the champion's code wrote into the "
+                           "project while predicting: " + ", ".join(stray[:10]))
     preds = pd.read_parquet(io.BytesIO(r.stdout))
-    ev = _import_project(root, "eval.evaluate")
     truth = hold_y.merge(hold_X[["row_id"] + [c for c in meta_cols if c != "row_id"]], on="row_id")
     result = ev.evaluate(preds, split="holdout", y_true=truth, root=root)
     preds.to_parquet(Path(root) / "champion" / "holdout_predictions.parquet", index=False)

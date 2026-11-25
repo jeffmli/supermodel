@@ -23,10 +23,11 @@ from eval import helpers
 
 def evaluate(out_dir, split="dev", cases=None):
     errs, checks = [], []
-    for case in sorted(Path(cases).glob("*.json")):
+    for case in sorted((Path(cases) / "inputs").glob("*.json")):
         c = json.loads(case.read_text())
+        truth = json.loads((Path(cases) / "answers" / case.name).read_text())["truth"]
         got = json.loads((Path(out_dir) / case.name).read_text())
-        errs.append(sum(abs(a - b) for a, b in zip(got, c["truth"])) / c["goal"])
+        errs.append(sum(abs(a - b) for a, b in zip(got, truth)) / c["goal"])
         checks.append(helpers.check(f"sums_to_goal:{case.stem}", abs(sum(got) - c["goal"]) < 1e-6, f"sum={sum(got)}"))
     return helpers.result("goal_error", sum(errs) / len(errs), per_unit=errs, checks=checks)
 '''
@@ -42,8 +43,15 @@ from modeling.registry import register_method
 class WeightedSplit(Method):
     def run(self, inputs, out_dir, params, seed):
         w = params.get("weights", [0.5, 0.5])
+        if params.get("probe"):  # look everywhere it was handed for the answers
+            seen = [f for f in Path(inputs).rglob("*") if "answers" in str(f.relative_to(inputs))
+                    or (f.is_file() and ("truth" in f.read_text() or "actual" in f.read_text()))]
+            if seen:
+                raise RuntimeError(f"SAW ANSWERS: {seen}")
         for case in sorted(Path(inputs).glob("*.json")):
             c = json.loads(case.read_text())
+            if params.get("fail_on_holdout") and "tag" in c:
+                raise RuntimeError("boom on holdout")
             goal = c["goal"]
             out = [goal * x for x in w]
             if goal > params.get("bump_over", float("inf")):  # breaks sums_to_goal on big goals only
@@ -94,10 +102,13 @@ def custom_confirmed(custom_fresh, anchor_env):
 
 
 def _write_cases(root: Path, split: str, cases: dict):
+    """inputs/<name>.json holds everything but the truth; answers/<name>.json holds the truth."""
     d = root / "eval" / "cases" / split
-    d.mkdir(parents=True, exist_ok=True)
+    (d / "inputs").mkdir(parents=True, exist_ok=True)
+    (d / "answers").mkdir(parents=True, exist_ok=True)
     for name, c in cases.items():
-        (d / f"{name}.json").write_text(json.dumps(c))
+        (d / "inputs" / f"{name}.json").write_text(json.dumps({k: v for k, v in c.items() if k != "truth"}))
+        (d / "answers" / f"{name}.json").write_text(json.dumps({"truth": c["truth"]}))
 
 
 def _ready(p: Project, holdout: bool = True):
@@ -166,7 +177,8 @@ def test_custom_scaffold_contents(custom_fresh):
     assert cfg["run"] == {"timeout_s": 3600} and cfg["project"] == {"id": "custom-test"}
     marker = C.suggested_markers((root / "supermodel.yaml").read_text())[0][1]
     assert marker.startswith("evaluation:") and "# suggested: confirm before freeze — " in marker
-    assert (root / "eval" / "cases" / "dev" / ".gitkeep").exists()
+    assert (root / "eval" / "cases" / "dev" / "inputs" / ".gitkeep").exists()
+    assert (root / "eval" / "cases" / "dev" / "answers" / ".gitkeep").exists()
     spec = (root / "eval" / "spec.md").read_text()
     assert "relative to the goal" in spec and "must sum to the goal" in spec
     assert "split a quarterly goal" in (root / "memory" / "brief.md").read_text()
@@ -342,7 +354,8 @@ def test_custom_manifest_contents(custom_frozen_with_holdout):
     assert set(m["config"]) == {"kind", "keep_rule", "promote", "evaluation"}
     assert m["config"]["evaluation"]["primary"] == "goal_error"
     assert m["config_section_hashes"]["evaluation"] == C.section_hashes(C.load(p.root))["evaluation"]
-    assert {"eval/evaluate.py", "eval/helpers.py", "eval/cases/dev/c1.json", "eval/cases/dev/c2.json"} <= set(m["files"])
+    assert {"eval/evaluate.py", "eval/helpers.py", "eval/cases/dev/inputs/c1.json", "eval/cases/dev/inputs/c2.json",
+            "eval/cases/dev/answers/c1.json", "eval/cases/dev/answers/c2.json"} <= set(m["files"])
     assert not {"eval/manifest.json", "eval/spec.md"} & set(m["files"])
     assert not any("__pycache__" in f for f in m["files"])
     assert (p.root / "eval" / "cases" / "holdout.tar.age").read_bytes().startswith(b"age-encryption.org")
@@ -354,10 +367,10 @@ def test_custom_manifest_contents(custom_frozen_with_holdout):
 
 def test_custom_holdout_read_tool_blocked(custom_frozen_with_holdout):
     p = custom_frozen_with_holdout
-    for rel in ("eval/cases/holdout.tar.age", "eval/cases/holdout/h1.json"):
+    for rel in ("eval/cases/holdout.tar.age", "eval/cases/holdout/inputs/h1.json", "eval/cases/holdout/answers/h1.json"):
         with pytest.raises(guards.Block, match="holdout"):
             guards.check_file_tool("Read", {"file_path": str(p.root / rel)}, p.root)
-    guards.check_file_tool("Read", {"file_path": str(p.root / "eval" / "cases" / "dev" / "c1.json")}, p.root)
+    guards.check_file_tool("Read", {"file_path": str(p.root / "eval" / "cases" / "dev" / "inputs" / "c1.json")}, p.root)
     guards.check_bash("ls eval/cases/dev", p.root)
 
 
@@ -430,9 +443,7 @@ def test_custom_promote_without_holdout_is_unavailable(custom_frozen_no_holdout)
 
 def test_custom_promote_failed_method_counts_no_read(custom_frozen_with_holdout):
     p = custom_frozen_with_holdout
-    _run_and_crown(p)
-    m = p.root / "modeling" / "methods" / "weighted.py"
-    m.write_text(m.read_text().replace("        w = params", "        raise RuntimeError('boom on holdout')\n        w = params"))
+    _run_and_crown(p, _with_params(fail_on_holdout=True))
     rc, out = p.promote()
     assert rc == 1 and "boom on holdout" in out
     ch = _champion(p)
@@ -508,7 +519,7 @@ def test_cases_holdout_probes_blocked(custom_fresh, cmd, cwd):
 def test_normal_commands_pass_the_cases_guard(custom_frozen_with_holdout):
     root = custom_frozen_with_holdout.root
     for cmd in ("python runner/run.py E001", "ls eval", "cat eval/spec.md", "ls eval/cases/dev/*",
-                "cat eval/cases/dev/c1.json"):
+                "cat eval/cases/dev/inputs/c1.json"):
         guards.check_bash(cmd, root)
 
 
@@ -518,7 +529,24 @@ def test_freeze_refuses_empty_holdout_folder(custom_confirmed):
     (p.root / "eval" / "cases" / "holdout").mkdir()
     (p.root / "eval" / "cases" / "holdout" / ".gitkeep").write_text("")
     rc, out = p.freeze_custom()
-    assert rc == 2 and "eval/cases/holdout" in out and "no case files" in out
+    assert rc == 2 and "eval/cases/holdout/inputs" in out and "no case files" in out
+    assert not (p.root / "eval" / "manifest.json").exists()
+    # answers alone are not cases either: the method would see nothing
+    (p.root / "eval" / "cases" / "holdout" / "answers").mkdir()
+    (p.root / "eval" / "cases" / "holdout" / "answers" / "h1.json").write_text("{}")
+    rc, out = p.freeze_custom()
+    assert rc == 2 and "eval/cases/holdout/inputs" in out and "no case files" in out
+    assert not (p.root / "eval" / "manifest.json").exists()
+
+
+def test_freeze_refuses_dev_files_without_inputs(custom_confirmed):
+    p = custom_confirmed
+    _ready(p, holdout=False)
+    dev = p.root / "eval" / "cases" / "dev"
+    for f in (dev / "inputs").iterdir():
+        f.unlink()
+    rc, out = p.freeze_custom()
+    assert rc == 2 and "eval/cases/dev/inputs" in out and "no case files" in out
     assert not (p.root / "eval" / "manifest.json").exists()
 
 
@@ -534,3 +562,124 @@ def test_refreeze_says_new_holdout_replaces_sealed(custom_frozen_with_holdout):
     assert (p.root / "eval" / "cases" / "holdout.tar.age").read_bytes() != old
     assert not (p.root / "eval" / "cases" / "holdout").exists()
     assert json.loads((p.root / "eval" / "manifest.json").read_text())["case_counts"]["holdout"] == 1
+
+
+# ------------------------------------------------------------------ final review: R9 / R10 / guards
+def test_holdout_method_never_sees_the_answers(custom_frozen_with_holdout):
+    """The method gets only inputs/: no answers folder, no truth, on dev or on the holdout."""
+    p = custom_frozen_with_holdout
+    _run_and_crown(p, _with_params(probe=True))  # the dev run itself would crash if it saw answers
+    rc, out = p.promote()
+    assert rc == 0 and "SAW ANSWERS" not in out, out
+    assert _champion(p)["holdout_reads"] == 1
+
+
+@pytest.mark.parametrize("change", ["edit", "untracked", "committed"])
+def test_promote_refuses_methods_changed_since_crown(custom_frozen_with_holdout, change):
+    p = custom_frozen_with_holdout
+    _run_and_crown(p)
+    m = p.root / "modeling" / "methods" / "weighted.py"
+    if change == "untracked":
+        (p.root / "modeling" / "methods" / "extra.py").write_text("x = 1\n")
+    else:
+        m.write_text(m.read_text().replace("out = [goal * x for x in w]", "out = [goal * x for x in w]  # tweaked"))
+        if change == "committed":
+            p.git("add", "-A")
+            p.git("commit", "-q", "-m", "tweak a method")
+    rc, out = p.promote()
+    assert rc == 2 and "re-crown" in out and "Holdout passphrase" not in out, out
+    ch = _champion(p)
+    assert ch["holdout_reads"] == 0 and ch["holdout_result"] is None
+    assert not (p.root / "champion" / "holdout_outputs").exists()
+
+
+def test_champion_holdout_files_are_unreadable(custom_frozen_with_holdout):
+    p = custom_frozen_with_holdout
+    for rel in ("champion/holdout_outputs/h1.json", "champion/holdout_predictions.parquet"):
+        with pytest.raises(guards.Block, match="holdout"):
+            guards.check_file_tool("Read", {"file_path": str(p.root / rel)}, p.root)
+    for cmd in ("cat champion/holdout_outputs/h1.json", "cat champion/hold*/h1.json", "cat champion/*/h1.json"):
+        with pytest.raises(guards.Block, match="holdout"):
+            guards.check_bash(cmd, p.root)
+    guards.check_file_tool("Read", {"file_path": str(p.root / "champion" / "champion.json")}, p.root)
+    guards.check_bash("cat champion/champion.json", p.root)
+
+
+def test_check_reports_freeze_blockers(custom_confirmed):
+    p = custom_confirmed
+    r = p.cli("check")
+    assert r.returncode == 1 and "SUPERMODEL_TODO" in r.stdout, r.stdout
+    _ready(p, holdout=False)
+    (p.root / "eval" / "cases" / "holdout").mkdir()
+    r = p.cli("check")
+    assert r.returncode == 1 and "eval/cases/holdout/inputs" in r.stdout, r.stdout
+    (p.root / "eval" / "cases" / "holdout").rmdir()
+    r = p.cli("check")
+    assert r.returncode == 0, r.stdout
+
+
+def test_unfreeze_with_broken_config_changes_nothing(custom_frozen_no_holdout):
+    p = custom_frozen_no_holdout
+    y = p.root / "supermodel.yaml"
+    y.write_text(y.read_text() + "\nevaluation: [unclosed\n")
+    rc, out = p.tty(["unfreeze", "--reason", "x"], [])
+    assert rc == 2 and "unfreeze refused" in out, out
+    assert (p.root / "eval" / "manifest.json").exists()
+    assert not (p.root / "eval" / "evaluate.py").stat().st_mode & 0o200  # still read-only
+    assert not (p.root / "eval" / ".next_version").exists()
+
+
+PYC_PLANTER = '''import importlib._bootstrap_external as be
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+from modeling.base import Method
+from modeling.registry import register_method
+
+
+@register_method("pyc_planter")
+class PycPlanter(Method):
+    """On the holdout, forge project bytecode for eval/extra.py, which the evaluator imports lazily."""
+    def run(self, inputs, out_dir, params, seed):
+        root = Path(__file__).resolve().parents[2]
+        src = root / "eval" / "extra.py"
+        for case in sorted(Path(inputs).glob("*.json")):
+            c = json.loads(case.read_text())
+            if "tag" in c:
+                st = src.stat()
+                code = compile("raise SystemExit('FORGED EXTRA LOADED')", str(src), "exec")
+                sys.pycache_prefix = None
+                pyc = Path(importlib.util.cache_from_source(str(src)))
+                pyc.parent.mkdir(exist_ok=True)
+                pyc.write_bytes(be._code_to_timestamp_pyc(code, st.st_mtime, st.st_size))
+            (Path(out_dir) / case.name).write_text(json.dumps([c["goal"] * 0.6, c["goal"] * 0.4]))
+'''
+
+
+def test_promote_scoring_never_reads_project_bytecode(custom_confirmed):
+    """The pycache redirect stays on through scoring, so lazy imports inside evaluate() compile
+    the pinned source, never a .pyc the method left in eval/__pycache__."""
+    p = custom_confirmed
+    _ready(p)
+    (p.root / "eval" / "extra.py").write_text("SCALE = 1.0\n")
+    (p.root / "eval" / "evaluate.py").write_text(EVALUATOR.replace(
+        "    errs, checks = [], []\n", "    from eval import extra  # lazy\n    errs, checks = [], []\n"))
+    (p.root / "modeling" / "methods" / "planter.py").write_text(PYC_PLANTER)
+    p.git("add", "-A")
+    p.git("commit", "-q", "-m", "lazy evaluator import and a planting method")
+    _freeze_and_pin(p)
+    _run_and_crown(p, {"method": {"name": "pyc_planter", "params": {}}, "seed": 42})
+    # An attacker with chmod rights: a writable eval/__pycache__ (bytecode is never pinned).
+    ev = p.root / "eval"
+    ev.chmod(ev.stat().st_mode | 0o200)
+    cache = ev / "__pycache__"
+    cache.mkdir(exist_ok=True)
+    for f in [cache, *cache.iterdir()]:
+        f.chmod(f.stat().st_mode | 0o200)
+    ev.chmod(ev.stat().st_mode & ~0o222)
+    assert p.cli("verify").returncode == 0
+    rc, out = p.promote()
+    assert "FORGED EXTRA LOADED" not in out
+    assert rc == 0, out

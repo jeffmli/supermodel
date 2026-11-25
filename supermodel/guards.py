@@ -22,13 +22,16 @@ WRITE_VERBS = {"cp", "mv", "rm", "chmod", "chown", "chgrp", "touch", "truncate",
 INPLACE = re.compile(r"\b(sed|perl|ruby)\s+(-\w*\s+)*-\w*i")
 MODELER_ONLY = re.compile(r"\bsupermodel\s+(freeze|pin|crown|promote|unfreeze|install)\b")
 ENV_OVERRIDE = re.compile(r"\bSUPERMODEL_[A-Z_]+\s*=")
-HOLDOUT = re.compile(r"holdout\.(X|y)\.age|holdout\.tar\.age|cases/holdout|holdout\.\*|holdout\.[\[{?]")
+HOLDOUT = re.compile(r"holdout\.(X|y)\.age|holdout\.tar\.age|cases/holdout|holdout\.\*|holdout\.[\[{?]"
+                     r"|champion/+holdout_")
 SEGMENT_SPLIT = re.compile(r"\s*(?:;|&&|\|\||\||\n)\s*")
 
 
 HOLDOUT_REASON = "the holdout is read only by `supermodel promote`"
 GLOB_CHARS = set("*?[{")
 SEALED_NAMES = ("holdout", "holdout.tar.age")
+# What promote writes into champion/ from the holdout (custom outputs, supervised predictions).
+CHAMPION_HOLDOUT_NAMES = ("holdout_outputs", "holdout_predictions.parquet")
 
 
 class Block(Exception):
@@ -59,6 +62,37 @@ def _check_cases_probe(command: str, cwd: Path, root: Path) -> None:
             if len(rel) >= 3 and fnmatch.fnmatchcase("eval", rel[0]) and fnmatch.fnmatchcase("cases", rel[1]) and \
                     ("{" in rel[2] or any(fnmatch.fnmatchcase(n, rel[2]) for n in SEALED_NAMES)):
                 raise Block(HOLDOUT_REASON)
+
+
+def _check_champion_probe(command: str, cwd: Path, root: Path) -> None:
+    """Block globs that could expand to champion/holdout_* (promote's holdout outputs)."""
+    here = cwd
+    for seg in SEGMENT_SPLIT.split(command):
+        toks = _tokens(seg)
+        if not toks:
+            continue
+        if toks[0] == "cd":
+            if len(toks) > 1:
+                here = _resolve(toks[1], here)
+            continue
+        for t in toks[1:]:
+            if not GLOB_CHARS & set(t):
+                continue
+            try:
+                rel = _resolve(t, here).relative_to(root.resolve(strict=False)).parts
+            except ValueError:
+                continue
+            if len(rel) >= 2 and fnmatch.fnmatchcase("champion", rel[0]) and \
+                    ("{" in rel[1] or any(fnmatch.fnmatchcase(n, rel[1]) for n in CHAMPION_HOLDOUT_NAMES)):
+                raise Block(HOLDOUT_REASON)
+
+
+def is_champion_holdout(p: Path, root: Path) -> bool:
+    try:
+        rel = p.relative_to(root.resolve(strict=False)).parts
+    except ValueError:
+        return False
+    return len(rel) >= 2 and rel[0] == "champion" and rel[1].startswith("holdout_")
 
 
 # ------------------------------------------------------------------ path classification
@@ -119,6 +153,7 @@ def check_bash(command: str, cwd: Path) -> None:
                     "Tell them the exact command instead.")
     if HOLDOUT.search(command):
         raise Block(HOLDOUT_REASON)
+    _check_champion_probe(command, cwd, root)
     if (root / "eval" / "cases").exists():
         _check_cases_probe(command, cwd, root)
     for seg in SEGMENT_SPLIT.split(command):
@@ -183,7 +218,8 @@ def check_file_tool(tool: str, tool_input: dict, cwd: Path) -> None:
     if root is None:
         return
     if tool == "Read" or tool == "Grep" or tool == "Glob":
-        if HOLDOUT.search(str(p)) or (p.name.startswith("holdout.") and _under(p, root / "eval")):
+        if HOLDOUT.search(str(p)) or (p.name.startswith("holdout.") and _under(p, root / "eval")) \
+                or is_champion_holdout(p, root):
             raise Block(HOLDOUT_REASON)
         return
     reason = protected_reason(p, root, _is_frozen(root))

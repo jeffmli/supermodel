@@ -11,16 +11,26 @@
 """
 from __future__ import annotations
 
-import atexit
-import json
 import os
-import shutil
-import signal
-import subprocess
 import sys
-import tempfile
-import time
-from pathlib import Path
+
+# The project root and runner/ are agent-writable and not fully pinned (a root-level numpy.py,
+# say), so this process never imports from them first. Python put runner/ (the script dir)
+# at sys.path[0]; drop it and the root before importing anything else. The root goes back
+# LAST below, so `runner`, `eval` and `modeling` still resolve but installed and standard
+# modules always win.
+_RUNNER_DIR = os.path.dirname(os.path.realpath(__file__))
+_ROOT_DIR = os.path.dirname(_RUNNER_DIR)
+sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.getcwd()) not in (_RUNNER_DIR, _ROOT_DIR)]
+
+import atexit  # noqa: E402
+import json  # noqa: E402
+import shutil  # noqa: E402
+import signal  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 # Never read bytecode from the project: runner/__pycache__ (like eval/__pycache__) is not
 # pinned, so a forged .pyc matching a pinned module's mtime and size would otherwise run
@@ -38,8 +48,9 @@ sys.pycache_prefix = fresh_pycache_prefix()
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+    sys.path.append(str(ROOT))
 
+import numpy  # noqa: E402,F401 - scoring dependencies are imported before any worker runs
 import yaml  # noqa: E402
 
 from runner import ledger as L  # noqa: E402
@@ -94,6 +105,12 @@ def commit_inputs(exp_dir: Path, hypothesis: str) -> str:
     return git("rev-parse", "--short=7", "HEAD").strip()
 
 
+def stray_paths(before: set[str], exp_dir: Path) -> list[str]:
+    """Paths the worker created or changed outside its experiment folder and modeling/."""
+    allowed = (exp_dir.relative_to(ROOT).as_posix() + "/", "modeling/")
+    return sorted(p for p in set(dirty_paths()) - before if not p.startswith(allowed))
+
+
 def find_experiment(exp_id: str, root: Path = ROOT) -> Path:
     exp_root = root / "experiments"
     hits = sorted(p for p in exp_root.iterdir() if p.is_dir() and (p.name == exp_id or p.name.startswith(exp_id + "-")))
@@ -129,10 +146,9 @@ def paired_vs_best(per_unit: list[float] | None, best: dict | None, direction: s
         return None
     if not ref or len(ref) != len(per_unit):
         return None
-    import numpy as np
     d = [L.signed_delta(a, b, direction) for a, b in zip(per_unit, ref)]
-    return {"against": best["id"], "mean_delta": float(np.mean(d)),
-            "sd_delta": float(np.std(d, ddof=1)) if len(d) > 1 else 0.0, "per_fold_delta": d}
+    return {"against": best["id"], "mean_delta": float(numpy.mean(d)),
+            "sd_delta": float(numpy.std(d, ddof=1)) if len(d) > 1 else 0.0, "per_fold_delta": d}
 
 
 def run_worker(exp_id: str, out_dir: Path, timeout_s: float, log) -> tuple[int | None, str]:
@@ -200,6 +216,8 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
         timeout_s = min(timeout_s, float(exp_cfg["timeout_s"]))
     direction = C.direction(cfg)
     from runner import kind as K
+    K.preload()  # everything scoring imports, loaded while only verified code has run
+    before = set(dirty_paths())
     tmp = Path(tempfile.mkdtemp(prefix=f"{eid}-", dir=exp_dir))
     log_lines = [f"experiment {exp_dir.name} commit {commit} eval_version {version}"]
     t0 = time.time()
@@ -209,6 +227,10 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
         log_lines.append(out)
         if rc is None:
             raise RuntimeError(f"timeout: run exceeded run.timeout_s={timeout_s}s and was killed")
+        stray = stray_paths(before, exp_dir)
+        if stray:
+            raise RuntimeError("the run wrote outside its experiment folder and modeling/, so it is not scored: "
+                               + ", ".join(stray[:10]))
         if rc != 0:
             err = json.loads((tmp / "error.json").read_text())["error"] if (tmp / "error.json").exists() else f"exit {rc}"
             raise RuntimeError(err)

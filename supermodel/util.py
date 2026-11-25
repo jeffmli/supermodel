@@ -29,6 +29,19 @@ def git_head(root: Path) -> str | None:
         return None
 
 
+def worktree_changes(root: Path) -> set[str]:
+    """`git status --porcelain -uall` lines (status and path): snapshot before agent code runs,
+    compare after, and anything new is a file that code wrote into the project."""
+    if not (Path(root) / ".git").exists():
+        return set()
+    return set(git(root, "status", "--porcelain=v1", "-uall").splitlines())
+
+
+def stray_changes(root: Path, before: set[str]) -> list[str]:
+    """Paths created or changed in the project since `before` (from worktree_changes)."""
+    return sorted(line[3:] for line in worktree_changes(root) - before)
+
+
 def git_commit_paths(root: Path, message: str, paths: list[str]) -> None:
     existing = [p for p in paths if (Path(root) / p).exists()]
     if not existing or not (Path(root) / ".git").exists():

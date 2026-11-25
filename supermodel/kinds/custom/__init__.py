@@ -49,6 +49,12 @@ class CustomKind(Kind):
     def has_holdout(self, manifest: dict) -> bool:
         return _k().has_holdout(manifest)
 
+    def check_promote(self, root: Path, champion: dict) -> None:
+        _k().check_promote(root, champion)
+
+    def freeze_blockers(self, root: Path) -> list[str]:
+        return _k().freeze_blockers(root)
+
     def promote_score(self, root: Path, champion: dict, manifest: dict, passphrase: str) -> dict:
         return _k().promote_score(root, champion, manifest, passphrase)
 

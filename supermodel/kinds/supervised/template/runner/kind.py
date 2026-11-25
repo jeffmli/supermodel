@@ -1,7 +1,8 @@
 """The supervised kind's runner seam. Pinned.
 
-runner/run.py calls the same three names in every kind:
+runner/run.py calls the same names in every kind:
 
+    preload() -> None   # import everything score() needs, before any worker runs
     produce(exp_id, out_dir, config_file=None, inputs=None) -> info   # writes out_dir/info.json
     score(out_dir, split="dev", cases=None) -> normalized result
     model_name(exp_cfg) -> str
@@ -21,7 +22,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+    sys.path.append(str(ROOT))  # last: a root-level module never shadows an installed one
+
+
+def preload() -> None:
+    """Import what score() uses while only verified code has run in this process."""
+    import pandas  # noqa: F401
+    import pyarrow.parquet  # noqa: F401
+    import eval.evaluate  # noqa: F401
 
 
 def produce(exp_id: str, out_dir: Path, config_file: Path | None = None, inputs: Path | None = None) -> dict:

@@ -177,14 +177,15 @@ def write_notebook(path: Path, question: str, title: str = "EDA") -> Path:
 
 # Kind-neutral notebook (custom kind): no target, no folds, no leakage helpers.
 GENERIC_CELLS = [
-    ("markdown", "# {title}\n\nQuestion: {question}\n\nMethods see only the dev cases (eval/cases/dev) or data.source. "
+    ("markdown", "# {title}\n\nQuestion: {question}\n\nMethods see only the dev cases' inputs "
+                 "(eval/cases/dev/inputs) or data.source; the evaluator also reads eval/cases/dev/answers. "
                  "Never look for the holdout cases."),
     ("code", "from pathlib import Path\nimport yaml\n"
              "root = Path('..').resolve()\n"
              "cfg = yaml.safe_load((root / 'supermodel.yaml').read_text())\n"
-             "dev = root / 'eval' / 'cases' / 'dev'\n"
+             "dev = root / 'eval' / 'cases' / 'dev' / 'inputs'\n"
              "cases = sorted(p.name for p in dev.iterdir() if not p.name.startswith('.')) if dev.is_dir() else []\n"
-             "print(f'{{len(cases)}} dev cases in eval/cases/dev:', cases[:20])\n"
+             "print(f'{{len(cases)}} dev cases in eval/cases/dev/inputs:', cases[:20])\n"
              "src = (cfg.get('data') or {{}}).get('source')\n"
              "data = None\n"
              "if src:\n"

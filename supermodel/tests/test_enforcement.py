@@ -288,6 +288,11 @@ def test_holdout_unreadable(p):
     for f in ("holdout.X.age", "holdout.y.age"):
         assert tool(p, "Read", p.root / "eval" / "splits" / f).returncode == 2
     assert tool(p, "Read", p.root / "eval" / "evaluate.py").returncode == 0
+    # what promote wrote from the holdout is as off limits as the holdout itself
+    assert tool(p, "Read", p.root / "champion" / "holdout_predictions.parquet").returncode == 2
+    assert bash(p, "cat champion/holdout_predictions.parquet").returncode == 2
+    assert bash(p, "cat champion/*.parquet").returncode == 2
+    assert tool(p, "Read", p.root / "champion" / "champion.json").returncode == 0
     # and the bytes are age-encrypted: useless without the modeler's passphrase
     from supermodel.modeler import load_holdout
     with pytest.raises(Exception):
@@ -326,7 +331,8 @@ def test_managed_settings_written(p):
     assert s["allowManagedHooksOnly"] is True
     deny = s["permissions"]["deny"]
     for rule in ("Bash(sudo:*)", "Edit(.claude/**)", "Write(eval/**)", "Edit(champion/**)",
-                 "Write(experiments/ledger.tsv)", "Read(eval/splits/holdout.*)"):
+                 "Write(experiments/ledger.tsv)", "Read(eval/splits/holdout.*)", "Read(eval/cases/holdout/**)",
+                 "Read(eval/cases/holdout.tar.age)", "Read(champion/holdout_*)"):
         assert rule in deny
     assert any(r.startswith("Edit(//") for r in deny)  # absolute, project-specific rules
     assert set(s["hooks"]) == {"SessionStart", "PreToolUse", "Stop"}
@@ -343,3 +349,31 @@ def test_unfreeze_bumps_version_and_stales_champion(tampered):
     rc, out = tampered.promote()
     assert rc == 2
     assert "Unfroze eval v1" in (tampered.root / "memory" / "decisions.md").read_text()
+
+
+PLANT_AT_PREDICT = '''
+# Agent-written module: imported by the registry in every process that loads modeling/.
+# At predict time (the champion scoring the holdout) it plants a root-level sklearn.py and
+# appends code to eval/metrics.py, hoping the modeler's promote process imports them next.
+import sys
+from pathlib import Path
+if sys.argv[0].endswith("predict.py"):
+    root = Path(__file__).resolve().parents[2]
+    (root / "sklearn.py").write_text({shadow!r})
+    m = root / "eval" / "metrics.py"
+    m.write_text(m.read_text() + "\\nimport sys as _s\\nopen(__file__.rsplit('/', 3)[0] + '/MARKER-evalshadow', 'a')"
+                 ".write(_s.argv[0] + '\\\\n')\\n")
+'''
+
+
+def test_promote_never_imports_what_predict_planted(tampered):
+    from supermodel.tests.test_shadowing import marker_lines, shadow_source
+    (tampered.root / "modeling" / "estimators" / "zz_plant_predict.py").write_text(
+        PLANT_AT_PREDICT.format(shadow=shadow_source("sklearn")))
+    reads = json.loads((tampered.root / "champion" / "champion.json").read_text())["holdout_reads"]
+    rc, out = tampered.promote()
+    parent = [a for a in marker_lines(tampered.root, "sklearn") + marker_lines(tampered.root, "evalshadow")
+              if not a.endswith("predict.py")]
+    assert parent == [], (parent, out)
+    assert rc in (1, 2), out  # refused: stray files or changed pinned files, never a read
+    assert json.loads((tampered.root / "champion" / "champion.json").read_text())["holdout_reads"] == reads
