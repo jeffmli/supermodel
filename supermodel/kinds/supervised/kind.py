@@ -48,7 +48,7 @@ def champion_iterations(fold_best: list, fold_n_train: list, n_dev: int) -> int 
 
 # ====================================================================== scaffold
 def render_config(*, project_id: str, task: dict, source: str, suggestions: dict, timeout_s: int = 3600,
-                  confirmed: bool = False) -> str:
+                  confirmed: bool = False, keep_rule: dict | None = None, promote: dict | None = None) -> str:
     from supermodel.scaffold import _dump_section
     parts = [
         "# Supermodel project config. The modeler owns split, holdout and metric: Claude suggests, you decide.\n"
@@ -62,8 +62,8 @@ def render_config(*, project_id: str, task: dict, source: str, suggestions: dict
     for sec in ("split", "holdout", "metric"):
         val, reason = suggestions[sec]
         parts.append(_dump_section(sec, val, None if confirmed else reason))
-    parts.append(_dump_section("keep_rule", {"k": 1.0, "min_sd": 0.0001}, None))
-    parts.append(_dump_section("promote", {"tolerance": 0.01, "max_holdout_reads": 5}, None))
+    parts.append(_dump_section("keep_rule", keep_rule or {"k": 1.0, "min_sd": 0.0001}, None))
+    parts.append(_dump_section("promote", promote or {"tolerance": 0.01, "max_holdout_reads": 5}, None))
     parts.append(_dump_section("run", {"timeout_s": timeout_s}, None))
     return "\n".join(parts)
 
@@ -174,18 +174,29 @@ def scaffold(root: Path, opts: dict) -> dict:
     old = yaml.safe_load((root / "supermodel.yaml").read_text()) or {}
     pid = (old.get("project") or {}).get("id") or f"{root.name.lower().replace(' ', '-')[:30]}-{uuid.uuid4().hex[:8]}"
     timeout_s = (old.get("run") or {}).get("timeout_s", 3600)
+    # Only this kind's sections come from the options; project/keep_rule/promote/run are kept.
     (root / "data").mkdir(exist_ok=True)
     (root / "supermodel.yaml").write_text(render_config(project_id=pid, task=task, source=source, suggestions=sugg,
-                                                       timeout_s=timeout_s))
-    (root / "eval").mkdir(exist_ok=True)
-    (root / "eval" / "spec.md").write_text(spec_draft(answers))
+                                                       timeout_s=timeout_s, keep_rule=old.get("keep_rule"),
+                                                       promote=old.get("promote")))
+    # A same-kind reconfigure keeps the modeler's spec, brief and notebooks.
+    reconfigure = bool(opts.get("reconfigure"))
+    spec = root / "eval" / "spec.md"
+    spec.parent.mkdir(exist_ok=True)
+    if not (reconfigure and spec.exists()):
+        spec.write_text(spec_draft(answers))
     mem = root / "memory"
     (mem / "sessions").mkdir(parents=True, exist_ok=True)
-    (mem / "brief.md").write_text(brief if brief is not None else brief_placeholder(task, answers))
+    if brief is not None:
+        (mem / "brief.md").write_text(brief)
+    elif not (reconfigure and (mem / "brief.md").exists()):
+        (mem / "brief.md").write_text(brief_placeholder(task, answers))
     (mem / "state.md").write_text(initial_state(task))
-    write_notebook(root / "eda" / "_template.ipynb", "{question}", "EDA")
-    write_notebook(root / "eda" / "00-overview.ipynb", "What does the data look like? (schema-only before freeze)",
-                   "00 Overview")
+    for name, question, title in (("_template.ipynb", "{question}", "EDA"),
+                                  ("00-overview.ipynb", "What does the data look like? (schema-only before freeze)",
+                                   "00 Overview")):
+        if not (root / "eda" / name).exists():
+            write_notebook(root / "eda" / name, question, title)
     return {"suggestions": sugg, "profile": prof,
             "summary": f"Task {task_type}, target {target}, source {source}. "
                        "Split/holdout/metric drafted as suggestions for the modeler to confirm."}

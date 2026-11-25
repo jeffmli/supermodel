@@ -160,6 +160,26 @@ def _replace(src: Path, dest: Path) -> None:
     shutil.move(str(src), str(dest))
 
 
+CHAMPION_CORE_KEYS = ("experiment", "commit", "eval_version", "cv_metric", "crowned_at", "reason",
+                      "holdout_reads", "holdout_result", "promoted", "stale")
+
+
+def _champion_record(exp_dir: Path, results: dict, version, reason: str, extras: dict) -> dict:
+    """champion.json: core fields with the kind's extras after cv_metric. An extra may not
+    replace a core field."""
+    clash = sorted(set(extras) & set(CHAMPION_CORE_KEYS))
+    if clash:
+        raise CrownError(f"crown refused: the kind's champion fields collide with core fields: {', '.join(clash)}")
+    prim = (results.get("metric") or {})["primary"]
+    return {
+        "experiment": exp_dir.name, "commit": results["commit"], "eval_version": version,
+        "cv_metric": {"name": prim["name"], "mean": prim["value"], "sd": prim.get("std")},
+        **extras,
+        "crowned_at": now_iso(), "reason": reason,
+        "holdout_reads": 0, "holdout_result": None, "promoted": False, "stale": False,
+    }
+
+
 def crown(root: Path, exp_id: str, reason: str) -> int:
     root = Path(root)
     require_terminal("crown")
@@ -188,11 +208,12 @@ def crown(root: Path, exp_id: str, reason: str) -> int:
     staging.mkdir()
     try:
         extras = kind.crown(root, exp_dir, results, manifest, staging)
+        note = extras.pop("_note", None)
+        champion = _champion_record(exp_dir, results, version, reason, extras)
     except CrownError as exc:
         print(str(exc), file=sys.stderr)
         shutil.rmtree(staging, ignore_errors=True)
         return 1
-    note = extras.pop("_note", None)
     prev = json.loads((champ_dir / "champion.json").read_text()) if (champ_dir / "champion.json").exists() else None
     champ_dir.mkdir(exist_ok=True)
     hist = champ_dir / "history.tsv"
@@ -208,13 +229,6 @@ def crown(root: Path, exp_id: str, reason: str) -> int:
     shutil.rmtree(staging, ignore_errors=True)
     shutil.copy(exp_dir / "config.yaml", champ_dir / "config.yaml")
     prim = (results.get("metric") or {})["primary"]
-    champion = {
-        "experiment": exp_dir.name, "commit": results["commit"], "eval_version": version,
-        "cv_metric": {"name": prim["name"], "mean": prim["value"], "sd": prim.get("std")},
-        **extras,
-        "crowned_at": now_iso(), "reason": reason,
-        "holdout_reads": 0, "holdout_result": None, "promoted": False, "stale": False,
-    }
     (champ_dir / "champion.json").write_text(json.dumps(champion, indent=2))
     (champ_dir / "model_card.md").write_text(kind.model_card(champion, exp_dir, cfg))
     for stale in champ_dir.glob("holdout_*"):
@@ -269,8 +283,9 @@ def promote(root: Path, args: list[str]) -> int:
     except PromoteUnavailable as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    except RuntimeError as exc:
-        print(str(exc), file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - a failed scorer is never a holdout read
+        print(f"promote failed, no holdout read counted: {exc}" if not isinstance(exc, RuntimeError) else str(exc),
+              file=sys.stderr)
         return 1
     score = result["primary"]["value"]
     cv = float(champ["cv_metric"]["mean"])

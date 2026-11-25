@@ -119,3 +119,101 @@ def test_core_has_no_supervised_knowledge(rel):
     src = (Path(__file__).parents[1] / rel).read_text()
     for word in ("\"task\"", "'task'", "[\"metric\"]", "estimator", "build_splits", "fold_best"):
         assert word not in src, f"{rel} mentions {word}"
+
+
+def _promotable(tmp_path, monkeypatch):
+    """A minimal frozen supervised project with a champion, with the terminal, pin and
+    passphrase checks stubbed so promote reaches the kind's scorer in-process."""
+    import yaml
+
+    from supermodel import modeler
+    from test_config import cfg as supervised_cfg  # tests dir is on sys.path under pytest's prepend mode
+    root = tmp_path / "proj"
+    (root / "eval").mkdir(parents=True)
+    (root / "champion").mkdir()
+    (root / "supermodel.yaml").write_text(yaml.safe_dump(supervised_cfg()))
+    (root / "eval" / "manifest.json").write_text(json.dumps({"eval_version": 1, "meta_columns": ["row_id"]}))
+    champ = {"experiment": "E002-x", "eval_version": 1, "cv_metric": {"name": "rmse", "mean": 1.0, "sd": 0.1},
+             "holdout_reads": 0, "holdout_result": None, "promoted": False, "stale": False}
+    (root / "champion" / "champion.json").write_text(json.dumps(champ))
+    monkeypatch.setattr(modeler, "require_terminal", lambda cmd: None)
+    monkeypatch.setattr(modeler.integrity, "verify", lambda r: [])
+    monkeypatch.setattr(modeler, "_ask_passphrase", lambda confirm: "pw")
+    return root
+
+
+@pytest.mark.parametrize("exc", [KeyError("primary"), ValueError("bad predictions"), RuntimeError("predict failed")])
+def test_promote_scorer_failure_counts_no_read(tmp_path, monkeypatch, capsys, exc):
+    from supermodel import modeler
+    root = _promotable(tmp_path, monkeypatch)
+
+    def boom(self, *a, **k):
+        raise exc
+    monkeypatch.setattr(type(kinds.get("supervised")), "promote_score", boom)
+    assert modeler.promote(root, []) == 1
+    assert json.loads((root / "champion" / "champion.json").read_text())["holdout_reads"] == 0
+    assert not (root / "memory" / "decisions.md").exists()
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_promote_unavailable_returns_2(tmp_path, monkeypatch):
+    from supermodel import modeler
+    from supermodel.kinds.base import PromoteUnavailable
+    root = _promotable(tmp_path, monkeypatch)
+
+    def nope(self, *a, **k):
+        raise PromoteUnavailable("promote refused: wrong passphrase or corrupt holdout.")
+    monkeypatch.setattr(type(kinds.get("supervised")), "promote_score", nope)
+    assert modeler.promote(root, []) == 2
+    assert json.loads((root / "champion" / "champion.json").read_text())["holdout_reads"] == 0
+
+
+def test_crown_extras_may_not_replace_core_fields(tmp_path):
+    from supermodel import modeler
+    from supermodel.kinds.base import CrownError
+    results = {"commit": "abc1234", "metric": {"primary": {"name": "rmse", "value": 1.0, "std": 0.1}}}
+    exp_dir = tmp_path / "E002-x"
+    rec = modeler._champion_record(exp_dir, results, 1, "why", {"n_dev": 10})
+    assert list(rec)[:5] == ["experiment", "commit", "eval_version", "cv_metric", "n_dev"]
+    for key in ("eval_version", "promoted", "cv_metric"):
+        with pytest.raises(CrownError, match=key):
+            modeler._champion_record(exp_dir, results, 1, "why", {key: "forged"})
+
+
+def test_same_kind_reconfigure_keeps_modeler_edits(tmp_path, anchor_env):
+    import yaml
+    root = _blank(tmp_path)
+    _configure_supervised(root)
+    y = root / "supermodel.yaml"
+    cfg = yaml.safe_load(y.read_text())
+    cfg["keep_rule"] = {"k": 2.0, "min_sd": 0.01}
+    cfg["promote"] = {"tolerance": 0.5, "max_holdout_reads": 3}
+    cfg["run"] = {"timeout_s": 99}
+    y.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    (root / "memory" / "brief.md").write_text("# Project brief\nmy own words\n")
+    (root / "eval" / "spec.md").write_text("# Evaluation spec\nedited\n")
+    nb = root / "eda" / "00-overview.ipynb"
+    nb.write_text(nb.read_text().replace("00 Overview", "00 Overview (edited)"))
+    scaffold.configure(root, "supervised", source="data/d.parquet", task_type="regression", target="y",
+                       entity_col="entity_id")
+    new = yaml.safe_load(y.read_text())
+    assert new["keep_rule"] == {"k": 2.0, "min_sd": 0.01}
+    assert new["promote"] == {"tolerance": 0.5, "max_holdout_reads": 3}
+    assert new["run"] == {"timeout_s": 99} and new["project"] == {"id": "blank"}
+    assert new["task"]["id_cols"] == ["entity_id"]  # the kind's sections follow the new options
+    assert (root / "memory" / "brief.md").read_text() == "# Project brief\nmy own words\n"
+    assert (root / "eval" / "spec.md").read_text() == "# Evaluation spec\nedited\n"
+    assert "00 Overview (edited)" in nb.read_text()
+    scaffold.configure(root, "supervised", brief="# new brief\n", source="data/d.parquet", task_type="regression",
+                       target="y")
+    assert (root / "memory" / "brief.md").read_text() == "# new brief\n"  # an explicit brief still replaces it
+
+
+def test_init_brief_without_kind_is_written(tmp_path, anchor_env):
+    from supermodel import cli
+    root = tmp_path / "proj"
+    root.mkdir()
+    (tmp_path / "brief.md").write_text("# Project brief\nrevenue targets by segment\n")
+    assert cli.main(["--root", str(root), "init", "--brief", str(tmp_path / "brief.md"), "--project-id", "b"]) == 0
+    assert (root / "memory" / "brief.md").read_text() == "# Project brief\nrevenue targets by segment\n"
+    assert "kind: unset" in (root / "supermodel.yaml").read_text()

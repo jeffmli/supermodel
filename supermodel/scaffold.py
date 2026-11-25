@@ -104,7 +104,8 @@ def _git_commit_all(root: Path, message: str) -> None:
         subprocess.run(["git", "commit", "-q", "-m", message], cwd=root, check=False)
 
 
-def init_blank(root: Path, *, project_id: str | None = None, git_init: bool = True) -> dict:
+def init_blank(root: Path, *, project_id: str | None = None, git_init: bool = True,
+               brief: str | None = None) -> dict:
     """Step 1 of setup: a blank project with the core template and `kind: unset`."""
     root = Path(root).resolve()
     if (root / "supermodel.yaml").exists():
@@ -118,7 +119,7 @@ def init_blank(root: Path, *, project_id: str | None = None, git_init: bool = Tr
         + _dump_section("run", {"timeout_s": 3600}, None))
     mem = root / "memory"
     (mem / "sessions").mkdir(parents=True, exist_ok=True)
-    (mem / "brief.md").write_text(BLANK_BRIEF)
+    (mem / "brief.md").write_text(brief if brief is not None else BLANK_BRIEF)
     (mem / "state.md").write_text(_blank_state())
     (mem / "decisions.md").write_text("# Decisions\n")
     log_decision(root, "Project initialized", "Blank project; kind not set until /setup.")
@@ -207,7 +208,8 @@ def configure(root: Path, kind: str, *, brief: str | None = None, answers: dict 
         rec.parent.mkdir(parents=True, exist_ok=True)
         rec.write_text(json.dumps({"kind": kind, "files": written}, indent=2, sort_keys=True) + "\n")
     _set_kind(root, kind)
-    result = k.scaffold(root, {**opts, "brief": brief, "answers": answers or {}})
+    result = k.scaffold(root, {**opts, "brief": brief, "answers": answers or {},
+                               "reconfigure": applied_kind == kind})
     summary = result.get("summary", "")
     if applied_kind is not None and applied_kind != kind:
         summary = f"Switched from {applied_kind}. " + summary
@@ -231,7 +233,7 @@ def init_project(root: Path, *, kind: str | None = None, project_id: str | None 
         kind = "supervised"
     if kind is not None:
         kinds.get(kind).check_options(root, opts)  # fail before writing anything
-    out = init_blank(root, project_id=project_id, git_init=git_init)
+    out = init_blank(root, project_id=project_id, git_init=git_init, brief=None if kind else brief)
     if kind is None:
         return out
     return {**out, **configure(root, kind, brief=brief, answers=answers, **opts)}
