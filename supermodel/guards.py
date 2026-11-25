@@ -1,0 +1,239 @@
+"""Logic behind the managed hooks (PreToolUse Bash / Write|Edit|Read, SessionStart, Stop).
+
+Hooks receive Claude Code's hook JSON on stdin. A PreToolUse hook blocks a tool call
+by exiting with code 2 and a reason on stderr. The Bash guard is pattern matching and
+can be bypassed by an interpreter; the pin file and root ownership are the real
+protection. Every function here is a no-op outside a Supermodel project.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+
+from supermodel import paths
+
+WRITE_VERBS = {"cp", "mv", "rm", "chmod", "chown", "chgrp", "touch", "truncate", "ln", "dd", "install", "rsync",
+               "tee", "unlink", "mkdir", "rmdir", "shred", "patch"}
+INPLACE = re.compile(r"\b(sed|perl|ruby)\s+(-\w*\s+)*-\w*i")
+MODELER_ONLY = re.compile(r"\bsupermodel\s+(freeze|pin|crown|promote|unfreeze|install)\b")
+ENV_OVERRIDE = re.compile(r"\bSUPERMODEL_[A-Z_]+\s*=")
+HOLDOUT = re.compile(r"holdout\.(X|y)\.age|holdout\.\*|holdout\.[\[{?]")
+SEGMENT_SPLIT = re.compile(r"\s*(?:;|&&|\|\||\||\n)\s*")
+
+
+class Block(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ path classification
+def _resolve(token: str, cwd: Path) -> Path:
+    p = Path(os.path.expanduser(token))
+    return (p if p.is_absolute() else cwd / p).resolve(strict=False)
+
+
+def _under(p: Path, base: Path) -> bool:
+    try:
+        p.relative_to(base.resolve(strict=False))
+        return True
+    except ValueError:
+        return False
+
+
+def protected_reason(p: Path, root: Path, frozen: bool) -> str | None:
+    """Why the agent may not write to path p (None if it may)."""
+    if frozen and _under(p, root / "eval"):
+        return "eval/ is frozen: do not edit, regenerate or 'fix' it; explain the problem to the modeler instead"
+    if _under(p, root / "champion"):
+        return "champion/ is written only by `supermodel crown` / `supermodel promote`"
+    if _under(p, root / ".claude"):
+        return ".claude/ holds settings; guards are not editable by the agent"
+    if p == (root / "experiments" / "ledger.tsv").resolve(strict=False):
+        return "ledger.tsv is written only by runner/ledger.py"
+    if _under(p, root / "experiments"):
+        if p.suffix == ".py":
+            return "experiments/ holds config only; put code in modeling/"
+        if p.name in ("results.json", "run.log"):
+            return f"{p.name} is written only by runner/run.py"
+        if "artifacts" in p.parts:
+            return "artifacts are written only by runner/run.py"
+    for base in (paths.hooks_dir(), paths.pin_root()):
+        if _under(p, base):
+            return "the trust anchor (hooks, pin files) is root-owned and not editable"
+    if p == paths.managed_settings_path().resolve(strict=False):
+        return "managed settings are not editable"
+    return None
+
+
+def _is_frozen(root: Path) -> bool:
+    return (root / "eval" / "manifest.json").exists()
+
+
+# ------------------------------------------------------------------ bash
+def check_bash(command: str, cwd: Path) -> None:
+    root = paths.find_project_root(cwd)
+    if ENV_OVERRIDE.search(command):
+        raise Block("setting SUPERMODEL_* variables is not allowed: they relocate the trust anchor")
+    if root is None:
+        return
+    frozen = _is_frozen(root)
+    if MODELER_ONLY.search(command):
+        raise Block("freeze, pin, crown, promote, unfreeze and install are run by the modeler in their own terminal. "
+                    "Tell them the exact command instead.")
+    if HOLDOUT.search(command):
+        raise Block("the holdout is read only by `supermodel promote`")
+    for seg in SEGMENT_SPLIT.split(command):
+        if not seg.strip():
+            continue
+        _check_segment(seg, cwd, root, frozen)
+    if re.search(r"(^|[\s/])runner/run\.py\b", command) or re.search(r"-m\s+runner\.run\b", command):
+        from supermodel import integrity
+        problems = integrity.verify(root)
+        if problems:
+            raise Block("runs are blocked until the modeler re-pins (`sudo supermodel pin --reason ...`):\n  "
+                        + "\n  ".join(problems[:10]))
+
+
+def _tokens(seg: str) -> list[str]:
+    try:
+        return shlex.split(seg, posix=True)
+    except ValueError:
+        return seg.split()
+
+
+def _check_segment(seg: str, cwd: Path, root: Path, frozen: bool) -> None:
+    # redirections:  > path, >> path, &> path, 1> path
+    for m in re.finditer(r"(?:\d|&)?>>?\|?\s*([^\s;&|<>]+)", seg):
+        target = m.group(1).strip("'\"")
+        if target.startswith("&") or target == "/dev/null":
+            continue
+        reason = protected_reason(_resolve(target, cwd), root, frozen)
+        if reason:
+            raise Block(f"blocked write via redirection to {target}: {reason}")
+    toks = _tokens(seg)
+    while toks and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]):
+        toks = toks[1:]
+    if not toks:
+        return
+    verb = os.path.basename(toks[0])
+    if verb in ("sudo", "doas", "env", "command", "nohup", "xargs", "time"):
+        toks = toks[1:]
+        verb = os.path.basename(toks[0]) if toks else ""
+    args = [t for t in toks[1:] if not t.startswith("-")]
+    inplace = bool(INPLACE.search(seg))
+    if verb in WRITE_VERBS or inplace or verb == "git" and args[:1] and args[0] in ("checkout", "restore", "rm", "mv", "clean"):
+        for a in args:
+            reason = protected_reason(_resolve(a, cwd), root, frozen)
+            if reason:
+                raise Block(f"blocked `{verb}` on {a}: {reason}")
+    if verb in ("python", "python3") and "-c" in toks:
+        code = toks[toks.index("-c") + 1] if toks.index("-c") + 1 < len(toks) else ""
+        for m in re.finditer(r"['\"]([^'\"]+)['\"]", code):
+            reason = protected_reason(_resolve(m.group(1), cwd), root, frozen)
+            if reason and re.search(r"open\(|write|unlink|rmtree|chmod|to_csv|to_parquet|rename", code):
+                raise Block(f"blocked inline Python touching {m.group(1)}: {reason}")
+
+
+# ------------------------------------------------------------------ write / read tools
+def check_file_tool(tool: str, tool_input: dict, cwd: Path) -> None:
+    fp = tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path")
+    if not fp:
+        return
+    p = _resolve(fp, cwd)
+    root = paths.find_project_root(p.parent if p.parent.exists() else cwd) or paths.find_project_root(cwd)
+    if root is None:
+        return
+    if tool == "Read" or tool == "Grep" or tool == "Glob":
+        if HOLDOUT.search(str(p)) or (p.name.startswith("holdout.") and _under(p, root / "eval")):
+            raise Block("the holdout is read only by `supermodel promote`")
+        return
+    reason = protected_reason(p, root, _is_frozen(root))
+    if reason:
+        raise Block(reason)
+
+
+# ------------------------------------------------------------------ session hooks
+def session_context(cwd: Path) -> str | None:
+    root = paths.find_project_root(cwd)
+    if root is None:
+        return None
+    from supermodel import integrity, memory
+    parts = ["# Supermodel session context (injected by the SessionStart hook)"]
+    if _is_frozen(root):
+        problems = integrity.verify(root)
+        if problems:
+            parts.append("WARNING: pin/manifest mismatch. runner/run.py is blocked until the modeler re-pins:\n- "
+                         + "\n- ".join(problems[:15]))
+    else:
+        parts.append("eval/ is not frozen yet: split, holdout and metric need the modeler's confirmation, "
+                     "then `supermodel freeze` and `sudo supermodel pin` in their terminal.")
+    if memory.state_is_stale(root):
+        parts.append("NOTE: the ledger has rows newer than memory/state.md: last session skipped /wrap-up. "
+                     "Refresh state.md from the ledger before planning.")
+    for rel in ("memory/brief.md", "memory/state.md"):
+        p = root / rel
+        if p.exists():
+            parts.append(f"## {rel}\n{p.read_text().strip()}")
+    rows = memory.ledger_rows(root)
+    if rows:
+        cols = ["id", "parent", "eval_version", "model", "metric", "metric_sd", "delta_vs_best", "status", "description"]
+        lines = ["\t".join(cols)] + ["\t".join(r.get(c, "") for c in cols) for r in rows[-10:]]
+        parts.append("## Last 10 ledger rows\n" + "\n".join(lines))
+    cj = root / "champion" / "champion.json"
+    if cj.exists():
+        parts.append("## champion/champion.json\n" + cj.read_text().strip())
+    memory.ensure_session_log(root)
+    return "\n\n".join(parts)
+
+
+def stop_message(cwd: Path) -> str | None:
+    root = paths.find_project_root(cwd)
+    if root is None:
+        return None
+    from supermodel import memory
+    if memory.state_is_stale(root):
+        return "Supermodel: experiments ran since memory/state.md was updated. Run /wrap-up before ending the session."
+    return None
+
+
+# ------------------------------------------------------------------ entry points
+def _read_input() -> dict:
+    try:
+        return json.loads(sys.stdin.read() or "{}")
+    except json.JSONDecodeError:
+        return {}
+
+
+def main_pretooluse() -> int:
+    data = _read_input()
+    tool = data.get("tool_name", "")
+    tin = data.get("tool_input") or {}
+    cwd = Path(data.get("cwd") or os.getcwd())
+    try:
+        if tool == "Bash":
+            check_bash(tin.get("command", ""), cwd)
+        elif tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Read"):
+            check_file_tool(tool, tin, cwd)
+    except Block as b:
+        print(f"Supermodel guard: {b}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def main_session_start() -> int:
+    data = _read_input()
+    ctx = session_context(Path(data.get("cwd") or os.getcwd()))
+    if ctx:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
+    return 0
+
+
+def main_stop() -> int:
+    data = _read_input()
+    msg = stop_message(Path(data.get("cwd") or os.getcwd()))
+    if msg:
+        print(json.dumps({"systemMessage": msg}))
+    return 0

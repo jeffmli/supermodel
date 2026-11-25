@@ -1,0 +1,9 @@
+data/
+eval/splits/
+experiments/*/artifacts/
+experiments/*/E[0-9]*-*/
+.champion_staging/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/

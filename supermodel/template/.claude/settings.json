@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python runner/run.py:*)",
+      "Bash(python runner/predict.py:*)",
+      "Bash(python -m pytest modeling/tests:*)",
+      "Bash(supermodel status)",
+      "Bash(supermodel state)",
+      "Bash(supermodel check)",
+      "Bash(supermodel verify)",
+      "Bash(supermodel new-experiment:*)",
+      "Bash(supermodel eda:*)",
+      "Bash(supermodel wrap-up:*)"
+    ]
+  }
+}

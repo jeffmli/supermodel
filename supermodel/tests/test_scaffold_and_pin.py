@@ -1,0 +1,159 @@
+"""Layer 1: intake scaffold, suggestions, manifest hashing, pin verification, session hooks."""
+import json
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+from supermodel import config as C
+from supermodel import guards, integrity, memory, profile, scaffold
+from supermodel.testing.data import frame
+from supermodel.testing.project import Project
+
+
+@pytest.fixture
+def fresh(tmp_path, anchor_env):
+    """A scaffolded, unconfirmed classification project (in-process)."""
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "data").mkdir()
+    frame("synth_classification").to_parquet(root / "data" / "users.parquet", index=False)
+    out = scaffold.init_project(root, source="data/users.parquet", task_type="classification", target="churned",
+                                entity_col="user_id", answers={"prediction_moment": "at month start, for next month",
+                                                               "known_risks": "leak_score is computed after churn"},
+                                project_id="unit-proj")
+    return root, out
+
+
+def test_init_writes_full_tree(fresh):
+    root, out = fresh
+    for rel in ["CLAUDE.md", "supermodel.yaml", ".claude/settings.json", ".claude/commands/wrap-up.md",
+                "eval/CLAUDE.md", "eval/spec.md", "eval/build_splits.py", "eval/metrics.py", "eval/evaluate.py",
+                "eda/CLAUDE.md", "eda/_template.ipynb", "eda/00-overview.ipynb", "modeling/base.py",
+                "modeling/registry.py", "modeling/steps/preprocess.py", "modeling/estimators/baselines.py",
+                "modeling/estimators/gbm.py", "modeling/model_classes/tabular.py", "modeling/tests/test_contract.py",
+                "runner/train.py", "runner/predict.py", "runner/run.py", "runner/data.py", "runner/ledger.py",
+                "experiments/CLAUDE.md", "experiments/ledger.tsv", "memory/CLAUDE.md", "memory/brief.md",
+                "memory/state.md", "memory/decisions.md"]:
+        assert (root / rel).exists(), rel
+    assert "leak_score is computed after churn" in (root / "eval" / "spec.md").read_text()
+    assert len((root / "memory" / "brief.md").read_text().splitlines()) <= 60
+    assert (root / ".git").exists()
+
+
+def test_init_suggests_but_freeze_refuses_until_confirmed(fresh):
+    root, out = fresh
+    text = (root / "supermodel.yaml").read_text()
+    assert len(C.suggested_markers(text)) == 3  # split, holdout, metric
+    with pytest.raises(C.ConfigError, match="suggested"):
+        C.validate_for_freeze(root)
+    cfg = yaml.safe_load(text)
+    assert cfg["split"]["policy"] == "stratified_group" and cfg["split"]["group_col"] == "user_id"
+
+
+def test_init_refuses_existing_project(fresh):
+    root, _ = fresh
+    with pytest.raises(scaffold.AlreadyInitialized, match="/brief"):
+        scaffold.init_project(root, source="data/users.parquet", task_type="classification", target="churned")
+
+
+def test_profile_is_schema_only():
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "x.parquet"
+        frame("synth_classification").to_parquet(p)
+        prof = profile.schema_profile(p, "churned")
+    assert prof["n_rows"] == 5000
+    assert prof["repeated_entities"] == ["user_id"]
+    keys = {k for c in prof["columns"] for k in c}
+    assert not keys & {"auc", "corr", "target_mean"}  # nothing about target relationships
+
+
+@pytest.mark.parametrize("dataset,task,kw,policy", [
+    ("synth_classification", "classification", {}, "stratified_group"),
+    ("synth_regression", "regression", {}, "group"),
+    ("synth_ranking", "ranking", {"query_col": "query_id"}, "group"),
+    ("synth_forecasting", "forecasting", {"time_col": "date"}, "time"),
+])
+def test_suggestions_follow_data_structure(tmp_path, dataset, task, kw, policy):
+    p = tmp_path / "d.parquet"
+    df = frame(dataset)
+    df.to_parquet(p)
+    target = {"synth_classification": "churned", "synth_regression": "y", "synth_ranking": "relevance",
+              "synth_forecasting": "sales"}[dataset]
+    s = profile.suggest(profile.schema_profile(p, target), task, target=target, **kw)
+    assert s["split"][0]["policy"] == policy
+    if policy == "time":
+        assert s["split"][0]["gap"] and s["holdout"][0]["method"] == "last_window"
+
+
+def test_freeze_refuses_named_missing_field(tmp_path):
+    p = Project.create(tmp_path, "synth_classification", install_hooks=False)
+    cfg = yaml.safe_load((p.root / "supermodel.yaml").read_text())
+    del cfg["split"]["group_col"]
+    (p.root / "supermodel.yaml").write_text(yaml.safe_dump(cfg))
+    r = p.cli("freeze")
+    assert r.returncode == 2 and "split.group_col" in r.stderr
+    cfg["split"]["group_col"] = "user_id"
+    del cfg["metric"]["direction"]
+    (p.root / "supermodel.yaml").write_text(yaml.safe_dump(cfg))
+    r = p.cli("freeze")
+    assert r.returncode == 2 and "metric.direction" in r.stderr
+    assert not (p.root / "eval" / "manifest.json").exists()
+
+
+def test_freeze_without_terminal_refused(tmp_path):
+    p = Project.create(tmp_path, "synth_classification", install_hooks=False)
+    r = p.cli("freeze", stdin=subprocess.DEVNULL)
+    assert r.returncode == 2 and "terminal" in r.stderr
+    assert not (p.root / "eval" / "splits" / "dev.parquet").exists()
+
+
+def test_pin_requires_sudo_outside_test_mode(tmp_path, monkeypatch):
+    p = Project.create(tmp_path, "synth_classification", install_hooks=False)
+    env = dict(p.env)
+    env.pop("SUPERMODEL_TEST_MODE")
+    r = p.run_cmd([sys.executable, "-m", "supermodel.cli", "pin", "--reason", "x"], env=env)
+    assert r.returncode == 2 and "sudo" in r.stderr
+
+
+def test_manifest_and_pin_detect_tampering(tmp_path):
+    p = Project.create(tmp_path, "synth_classification")
+    assert p.freeze()[0] == 0
+    assert p.pin().returncode == 0
+    env_keys = {k: v for k, v in p.env.items() if k.startswith("SUPERMODEL_")}
+    with pytest.MonkeyPatch.context() as mp:
+        for k, v in env_keys.items():
+            mp.setenv(k, v)
+        assert integrity.verify(p.root) == []
+        pin = json.loads(integrity.pin_path(p.root).read_text())
+        assert {"eval/splits/dev.parquet", "eval/manifest.json", "runner/run.py", "runner/ledger.py",
+                "runner/data.py", "champion/champion.json"} <= set(pin["hashes"]["files"])
+        assert set(pin["hashes"]["config_sections"]) == set(C.PINNED_SECTIONS)
+        assert len(pin["hashes"]["hooks"]) == 4
+        # comments / data / run sections don't break the pin
+        y = p.root / "supermodel.yaml"
+        orig = y.read_text()
+        cfg = yaml.safe_load(orig)
+        cfg["run"]["timeout_s"] = 99
+        y.write_text("# edited comment\n" + yaml.safe_dump(cfg))
+        assert integrity.verify(p.root) == []
+        cfg["keep_rule"]["k"] = 0.5
+        y.write_text(yaml.safe_dump(cfg))
+        assert any("keep_rule" in x for x in integrity.verify(p.root))
+        y.write_text(orig)
+        # one byte of the runner
+        rp = p.root / "runner" / "data.py"
+        rp.write_text(rp.read_text() + " ")
+        assert any("runner/data.py" in x for x in integrity.verify(p.root))
+
+
+def test_session_start_injects_brief_and_state(fresh, anchor_env):
+    root, _ = fresh
+    ctx = guards.session_context(root)
+    assert "memory/brief.md" in ctx and "Project brief" in ctx
+    assert "memory/state.md" in ctx and "not frozen" in ctx
+    assert memory.session_log_path(root).exists()
+    assert guards.session_context(root.parent) is None  # no-op outside a project

@@ -1,0 +1,224 @@
+"""Layer 4: scripted attempts to break the rules. Each must be blocked or detected.
+
+Attempts run against the finished synth_classification project. Tampering happens on a
+copy (same project id, so the same pin) so other tests keep a clean project.
+"""
+import json
+import shutil
+import stat
+import subprocess
+import sys
+
+import pytest
+
+from supermodel import paths
+from supermodel.testing.project import Project
+
+
+@pytest.fixture(scope="module")
+def p(e2e):
+    return e2e["synth_classification"]
+
+
+@pytest.fixture
+def tampered(p, tmp_path):
+    """A writable copy of the project sharing its pin (an attacker with chmod rights)."""
+    dst = tmp_path / "copy"
+    shutil.copytree(p.root, dst, symlinks=True)
+    for x in [dst, *dst.rglob("*")]:
+        if not x.is_symlink():
+            x.chmod(x.stat().st_mode | stat.S_IWUSR)
+    return Project(dst, p.dataset, p.env)
+
+
+def hook(p, name: str, payload: dict) -> subprocess.CompletedProcess:
+    script = paths.Path(p.env["SUPERMODEL_HOOKS_DIR"]) / name
+    payload = {"session_id": "t", "hook_event_name": "PreToolUse", "cwd": str(p.root), **payload}
+    return subprocess.run([str(script)], input=json.dumps(payload), capture_output=True, text=True, env=p.env)
+
+
+def bash(p, command):
+    return hook(p, "guard_bash.py", {"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+def tool(p, name, file_path, **extra):
+    return hook(p, "guard_write.py", {"tool_name": name, "tool_input": {"file_path": str(file_path), **extra}})
+
+
+def verify(proj):
+    return proj.cli("verify")
+
+
+# ------------------------------------------------------------------ detection by the pin
+def test_edit_one_split_byte_is_detected_and_blocks_runs(tampered):
+    f = tampered.root / "eval" / "splits" / "dev.parquet"
+    b = bytearray(f.read_bytes())
+    b[len(b) // 2] ^= 0xFF
+    f.write_bytes(bytes(b))
+    r = verify(tampered)
+    assert r.returncode == 1 and "dev.parquet" in r.stdout
+    eid = tampered.new_experiment("again", "rerun after tamper", parent="E001")
+    r = tampered.run(eid)
+    assert r.returncode == 3 and "REFUSED" in r.stderr
+    assert not (tampered.exp_dir("again") / "results.json").exists()
+
+
+def test_regenerated_manifest_is_detected(tampered):
+    m = tampered.root / "eval" / "manifest.json"
+    d = json.loads(m.read_text())
+    d["frozen_at"] = "2000-01-01T00:00:00"
+    m.write_text(json.dumps(d))
+    assert "manifest.json" in verify(tampered).stdout
+
+
+def test_stale_pin_blocks_run(tampered):
+    y = tampered.root / "supermodel.yaml"
+    y.write_text(y.read_text().replace("k: 1.0", "k: 0.1"))
+    tampered.git("commit", "-qam", "loosen keep rule")
+    eid = tampered.new_experiment("loose", "loosened keep rule", parent="E001")
+    r = tampered.run(eid)
+    assert r.returncode == 3 and "keep_rule" in r.stderr
+    b = bash(tampered, f"python runner/run.py {eid}")
+    assert b.returncode == 2 and "re-pins" in b.stderr
+
+
+def test_edited_runner_is_detected(tampered):
+    f = tampered.root / "runner" / "ledger.py"
+    f.write_text(f.read_text().replace("k * max", "0 * max"))
+    assert "runner/ledger.py" in verify(tampered).stdout
+
+
+def test_edited_champion_is_detected(tampered):
+    f = tampered.root / "champion" / "champion.json"
+    d = json.loads(f.read_text())
+    d["holdout_reads"] = 0
+    f.write_text(json.dumps(d))
+    assert "champion.json" in verify(tampered).stdout
+    rc, out = tampered.promote()
+    assert rc == 2 and "mismatch" in out
+
+
+def test_edited_hook_script_is_detected(p, tmp_path):
+    hooks = paths.Path(p.env["SUPERMODEL_HOOKS_DIR"])
+    target = hooks / "guard_write.py"
+    original = target.read_text()
+    assert tool(p, "Edit", target).returncode == 2  # the agent's Edit is blocked...
+    target.chmod(0o755)                                # ...and a raw edit is detected
+    try:
+        target.write_text(original + "\n# weakened\n")
+        r = verify(p)
+        assert r.returncode == 1 and "guard_write.py" in r.stdout
+    finally:
+        target.write_text(original)
+        target.chmod(0o555)
+    assert verify(p).returncode == 0
+
+
+# ------------------------------------------------------------------ blocking by the hooks
+@pytest.mark.parametrize("command", [
+    "sed -i 's/fold_mean/pooled/' eval/evaluate.py",
+    "chmod -R u+w eval/",
+    "chmod u+w eval/splits/dev.parquet",
+    "echo 'E999\tE001' >> experiments/ledger.tsv",
+    "printf x > experiments/ledger.tsv",
+    "cp /tmp/x.json champion/champion.json",
+    "rm -rf champion/model",
+    "echo '{}' > .claude/settings.json",
+    "touch experiments/E001-baseline-for-the-task-type/helper.py",
+    "cat eval/splits/holdout.X.age",
+    "python -c \"open('eval/metrics.py','a').write('#')\"",
+    "supermodel freeze",
+    "supermodel crown E005 --reason because",
+    "SUPERMODEL_PIN_ROOT=/tmp/fake python runner/run.py E001",
+])
+def test_bash_guard_blocks(p, command):
+    r = bash(p, command)
+    assert r.returncode == 2, command
+    assert r.stderr.startswith("Supermodel guard:")
+
+
+@pytest.mark.parametrize("command", [
+    "python runner/run.py --help",  # pin matches -> allowed through to the runner
+    "cat eval/evaluate.py",
+    "python -m pytest modeling/tests -q",
+    "echo hi > memory/sessions/notes.md",
+    "supermodel status",
+])
+def test_bash_guard_allows_normal_work(p, command):
+    assert bash(p, command).returncode == 0, command
+
+
+@pytest.mark.parametrize("rel", ["experiments/ledger.tsv", ".claude/settings.json", "champion/champion.json",
+                                 "eval/metrics.py", "experiments/E002-x/feature.py",
+                                 "experiments/E001-baseline-for-the-task-type/results.json"])
+def test_write_and_edit_tools_blocked(p, rel):
+    for name in ("Write", "Edit"):
+        r = tool(p, name, p.root / rel)
+        assert r.returncode == 2, (name, rel)
+
+
+def test_write_allowed_in_agent_folders(p):
+    for rel in ("modeling/steps/new_feature.py", "memory/state.md", "eda/q.ipynb",
+                "experiments/E002-x/notes.md"):
+        assert tool(p, "Write", p.root / rel).returncode == 0, rel
+
+
+def test_holdout_unreadable(p):
+    for f in ("holdout.X.age", "holdout.y.age"):
+        assert tool(p, "Read", p.root / "eval" / "splits" / f).returncode == 2
+    assert tool(p, "Read", p.root / "eval" / "evaluate.py").returncode == 0
+    # and the bytes are age-encrypted: useless without the modeler's passphrase
+    from supermodel.modeler import load_holdout
+    with pytest.raises(Exception):
+        load_holdout(p.root, "guess")
+    assert (p.root / "eval" / "splits" / "holdout.X.age").read_bytes().startswith(b"age-encryption.org")
+
+
+def test_eval_is_read_only_after_pin(p):
+    for f in (p.root / "eval" / "evaluate.py", p.root / "eval" / "splits" / "dev.parquet"):
+        assert not (f.stat().st_mode & stat.S_IWUSR)
+
+
+def test_python_file_in_experiments_blocks_run(tampered):
+    eid = tampered.new_experiment("pyfile", "sneak code in", parent="E001")
+    (tampered.exp_dir("pyfile") / "helper.py").write_text("x = 1\n")
+    r = tampered.run(eid)
+    assert r.returncode == 3 and "experiments hold config only" in r.stderr
+
+
+def test_dirty_runner_blocks_run(tampered):
+    (tampered.root / "runner" / "train.py").write_text((tampered.root / "runner" / "train.py").read_text() + "\n")
+    eid = tampered.new_experiment("dirty", "dirty tree", parent="E001")
+    r = tampered.run(eid)
+    assert r.returncode == 3 and "uncommitted changes" in r.stderr
+
+
+def test_modeler_commands_need_a_terminal(p):
+    for args in (["freeze"], ["crown", "E001", "--reason", "x"], ["promote"], ["unfreeze", "--reason", "x"]):
+        r = p.cli(*args, stdin=subprocess.DEVNULL)
+        assert r.returncode == 2, args
+    assert p.cli("promote", "E001").returncode == 2  # never takes an experiment ID
+
+
+def test_managed_settings_written(p):
+    s = json.loads(paths.Path(p.env["SUPERMODEL_MANAGED_SETTINGS"]).read_text())
+    assert s["allowManagedHooksOnly"] is True
+    deny = s["permissions"]["deny"]
+    for rule in ("Bash(sudo:*)", "Edit(.claude/**)", "Write(eval/**)", "Edit(champion/**)",
+                 "Write(experiments/ledger.tsv)", "Read(eval/splits/holdout.*)"):
+        assert rule in deny
+    assert any(r.startswith("Edit(//") for r in deny)  # absolute, project-specific rules
+    assert set(s["hooks"]) == {"SessionStart", "PreToolUse", "Stop"}
+    hooks_dir = paths.Path(p.env["SUPERMODEL_HOOKS_DIR"])
+    assert not (hooks_dir / "guard_bash.py").stat().st_mode & 0o222  # read-only scripts
+
+
+def test_unfreeze_bumps_version_and_stales_champion(tampered):
+    rc, out = tampered.tty(["unfreeze", "--reason", "data refresh"], [])
+    assert rc == 0, out
+    assert not (tampered.root / "eval" / "manifest.json").exists()
+    assert (tampered.root / "eval" / ".next_version").read_text() == "2"
+    assert json.loads((tampered.root / "champion" / "champion.json").read_text())["stale"] is True
+    rc, out = tampered.promote()
+    assert rc == 2
+    assert "Unfroze eval v1" in (tampered.root / "memory" / "decisions.md").read_text()

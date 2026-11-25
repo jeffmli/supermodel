@@ -1,0 +1,233 @@
+"""The `supermodel` command.
+
+Modeler-run (terminal; sudo or passphrase where noted):
+  supermodel freeze | sudo supermodel pin --reason ... | supermodel crown E### --reason ...
+  supermodel promote | sudo supermodel unfreeze --reason ... | sudo supermodel install [--project PATH]
+  supermodel selftest
+Agent-usable helpers (called by the slash commands):
+  supermodel init | profile | check | verify | new-experiment | eda | status | state | wrap-up
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from supermodel import paths
+
+
+def _root(args) -> Path:
+    return paths.require_project_root(getattr(args, "root", None))
+
+
+def cmd_init(a):
+    from supermodel import scaffold
+    answers = json.loads(Path(a.answers).read_text()) if a.answers else {}
+    brief = Path(a.brief).read_text() if a.brief else None
+    try:
+        out = scaffold.init_project(Path(a.root or os.getcwd()), source=a.data, task_type=a.task, target=a.target,
+                                    id_cols=a.id_cols.split(",") if a.id_cols else None, entity_col=a.entity_col,
+                                    time_col=a.time_col, query_col=a.query_col, series_col=a.series_col,
+                                    brief=brief, answers=answers, project_id=a.project_id)
+    except scaffold.AlreadyInitialized as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(f"Scaffolded Supermodel project {out['project_id']}.")
+    for sec, (val, reason) in out["suggestions"].items():
+        print(f"  suggested {sec}: {json.dumps(val)}\n    why: {reason}")
+    print(scaffold.INSTALL_STEPS.format(root=Path(a.root or os.getcwd()).resolve()))
+    return 0
+
+
+def cmd_profile(a):
+    from supermodel.profile import render_profile, schema_profile
+    prof = schema_profile(a.path, a.target)
+    print(json.dumps(prof, indent=2, default=str) if a.json else render_profile(prof))
+    return 0
+
+
+def cmd_check(a):
+    from supermodel import config as C
+    try:
+        C.validate_for_freeze(_root(a))
+    except C.ConfigError as exc:
+        print(f"Not ready to freeze: {exc}")
+        return 1
+    print("supermodel.yaml is complete. The modeler can run `supermodel freeze` in their terminal.")
+    return 0
+
+
+def cmd_verify(a):
+    from supermodel import integrity
+    problems = integrity.verify(_root(a))
+    if problems:
+        print("MISMATCH:\n  " + "\n  ".join(problems))
+        return 1
+    print("pin and manifest match")
+    return 0
+
+
+def cmd_freeze(a):
+    from supermodel import modeler
+    return modeler.freeze(_root(a))
+
+
+def cmd_pin(a):
+    from supermodel import modeler
+    return modeler.pin(_root(a), a.reason)
+
+
+def cmd_crown(a):
+    from supermodel import modeler
+    return modeler.crown(_root(a), a.experiment, a.reason)
+
+
+def cmd_promote(a):
+    from supermodel import modeler
+    return modeler.promote(_root(a), a.extra)
+
+
+def cmd_unfreeze(a):
+    from supermodel import modeler
+    return modeler.unfreeze(_root(a), a.reason)
+
+
+def cmd_install(a):
+    from supermodel import install
+    return install.install(Path(a.project) if a.project else None)
+
+
+def cmd_new_experiment(a):
+    import yaml
+    from supermodel import experiments
+    root = _root(a)
+    changes = yaml.safe_load(a.set) if a.set else None
+    d = experiments.create(root, a.hypothesis, parent=a.parent, changes=changes, expected_effect=a.expected or "")
+    print(d.relative_to(root))
+    return 0
+
+
+def cmd_eda(a):
+    from supermodel import eda
+    print(eda.new_eda(_root(a), a.question).relative_to(_root(a)))
+    return 0
+
+
+def cmd_status(a):
+    from supermodel import memory
+    print(memory.status(_root(a)))
+    return 0
+
+
+def cmd_state(a):
+    from supermodel import memory
+    print(memory.write_state(_root(a)).read_text())
+    return 0
+
+
+def cmd_wrap_up(a):
+    from supermodel import memory
+    text = Path(a.log).read_text() if a.log else None
+    p = memory.wrap_up(_root(a), text, nxt=a.next or None, hypotheses=a.hypothesis or None,
+                       questions=a.question or None, commit=not a.no_commit)
+    print(p.read_text())
+    return 0
+
+
+def cmd_selftest(a):
+    tests = paths.PACKAGE_DIR / "tests"
+    return subprocess.call([sys.executable, "-m", "pytest", str(tests), "-q", *a.pytest_args])
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(prog="supermodel")
+    ap.add_argument("--root", help="project root (default: search upward from cwd)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("init", help="scaffold a project (run by /init-project after the intake interview)")
+    p.add_argument("--data", required=True)
+    p.add_argument("--task", required=True, choices=["classification", "regression", "ranking", "forecasting", "custom"])
+    p.add_argument("--target", required=True)
+    p.add_argument("--id-cols")
+    p.add_argument("--entity-col")
+    p.add_argument("--time-col")
+    p.add_argument("--query-col")
+    p.add_argument("--series-col")
+    p.add_argument("--brief", help="confirmed brief markdown to write to memory/brief.md")
+    p.add_argument("--answers", help="JSON file of intake answers")
+    p.add_argument("--project-id")
+    p.set_defaults(fn=cmd_init)
+
+    p = sub.add_parser("profile", help="schema-only profile of a data file")
+    p.add_argument("path")
+    p.add_argument("--target")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_profile)
+
+    sub.add_parser("check", help="is supermodel.yaml complete enough to freeze?").set_defaults(fn=cmd_check)
+    sub.add_parser("verify", help="verify the pin and manifest").set_defaults(fn=cmd_verify)
+    sub.add_parser("freeze", help="[modeler] build splits, confirm, encrypt holdout").set_defaults(fn=cmd_freeze)
+
+    p = sub.add_parser("pin", help="[modeler, sudo] write the root-owned pin file")
+    p.add_argument("--reason", required=True)
+    p.set_defaults(fn=cmd_pin)
+
+    p = sub.add_parser("crown", help="[modeler] make an experiment the champion")
+    p.add_argument("experiment")
+    p.add_argument("--reason", required=True)
+    p.set_defaults(fn=cmd_crown)
+
+    p = sub.add_parser("promote", help="[modeler, passphrase] score the champion on the holdout")
+    p.add_argument("extra", nargs="*", help=argparse.SUPPRESS)
+    p.set_defaults(fn=cmd_promote)
+
+    p = sub.add_parser("unfreeze", help="[modeler, sudo] escape hatch: bump eval_version")
+    p.add_argument("--reason", required=True)
+    p.set_defaults(fn=cmd_unfreeze)
+
+    p = sub.add_parser("install", help="[sudo] write managed settings and root-owned hooks")
+    p.add_argument("--project")
+    p.set_defaults(fn=cmd_install)
+
+    p = sub.add_parser("new-experiment", help="create the next E### folder")
+    p.add_argument("hypothesis")
+    p.add_argument("--parent")
+    p.add_argument("--expected")
+    p.add_argument("--set", help="YAML mapping of config changes vs the parent")
+    p.set_defaults(fn=cmd_new_experiment)
+
+    p = sub.add_parser("eda", help="new EDA notebook from the template")
+    p.add_argument("question")
+    p.set_defaults(fn=cmd_eda)
+
+    sub.add_parser("status", help="best vs champion, recent runs, next steps").set_defaults(fn=cmd_status)
+    sub.add_parser("state", help="rewrite memory/state.md facts from the ledger").set_defaults(fn=cmd_state)
+
+    p = sub.add_parser("wrap-up", help="session end: log, state.md, commit")
+    p.add_argument("--log", help="markdown file to append to today's session log")
+    p.add_argument("--next", action="append")
+    p.add_argument("--hypothesis", action="append")
+    p.add_argument("--question", action="append")
+    p.add_argument("--no-commit", action="store_true")
+    p.set_defaults(fn=cmd_wrap_up)
+
+    p = sub.add_parser("selftest", help="run test layers 1-4")
+    p.add_argument("pytest_args", nargs="*")
+    p.set_defaults(fn=cmd_selftest)
+    return ap
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["selftest"]:  # pass everything after `selftest` straight to pytest
+        tests = paths.PACKAGE_DIR / "tests"
+        return subprocess.call([sys.executable, "-m", "pytest", str(tests), "-q", *argv[1:]])
+    a = build_parser().parse_args(argv)
+    return a.fn(a) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
