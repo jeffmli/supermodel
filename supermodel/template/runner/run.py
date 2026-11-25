@@ -24,11 +24,17 @@ from pathlib import Path
 
 # Never read bytecode from the project: runner/__pycache__ (like eval/__pycache__) is not
 # pinned, so a forged .pyc matching a pinned module's mtime and size would otherwise run
-# in its place. A fresh cache prefix makes every import here, and in the worker, compile
-# from the hashed source. Set before any project import.
-PYCACHE_PREFIX = tempfile.mkdtemp(prefix="supermodel-pycache-")
-sys.pycache_prefix = PYCACHE_PREFIX
-atexit.register(shutil.rmtree, PYCACHE_PREFIX, ignore_errors=True)
+# in its place. A fresh cache prefix makes every import compile from the hashed source.
+# Set before any project import. The worker (which runs model code) gets its own prefix,
+# and run.py moves to a new one after each worker exits, so bytecode written by model
+# code never reaches the imports used for scoring.
+def fresh_pycache_prefix(label: str = "supermodel-pycache-") -> str:
+    d = tempfile.mkdtemp(prefix=label)
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    return d
+
+
+sys.pycache_prefix = fresh_pycache_prefix()
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -130,20 +136,28 @@ def paired_vs_best(per_unit: list[float] | None, best: dict | None, direction: s
 
 
 def run_worker(exp_id: str, out_dir: Path, timeout_s: float, log) -> tuple[int | None, str]:
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=PYCACHE_PREFIX)
-    proc = subprocess.Popen([sys.executable, "-m", "runner.kind", "produce", "--config", exp_id, "--out", str(out_dir)],
-                            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
-                            start_new_session=True)
+    worker_prefix = fresh_pycache_prefix("supermodel-worker-pycache-")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=worker_prefix)
     try:
-        out, _ = proc.communicate(timeout=timeout_s)
-        return proc.returncode, out
-    except subprocess.TimeoutExpired:
+        proc = subprocess.Popen([sys.executable, "-m", "runner.kind", "produce", "--config", exp_id,
+                                 "--out", str(out_dir)],
+                                cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                                start_new_session=True)
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        out, _ = proc.communicate()
-        return None, (out or "") + f"\nKILLED: exceeded run.timeout_s={timeout_s}\n"
+            out, _ = proc.communicate(timeout=timeout_s)
+            return proc.returncode, out
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            out, _ = proc.communicate()
+            return None, (out or "") + f"\nKILLED: exceeded run.timeout_s={timeout_s}\n"
+    finally:
+        shutil.rmtree(worker_prefix, ignore_errors=True)
+        # anything the worker could have written to (including run.py's own prefix) is
+        # left behind: later imports here compile from source into a new prefix
+        sys.pycache_prefix = fresh_pycache_prefix()
 
 
 def maybe_rescore_champion(cfg_version) -> None:

@@ -8,9 +8,9 @@ import shutil
 import stat
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
-from pathlib import Path
 
 from supermodel import integrity, paths
 from supermodel.testing.project import Project
@@ -163,6 +163,35 @@ def test_forged_runner_bytecode_is_never_loaded(tampered):
     eid = tampered.new_experiment("bytecode", "forged bytecode", parent="E001")
     r = tampered.run(eid)
     assert "FORGED BYTECODE LOADED" not in r.stdout + r.stderr
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+PLANT_EVAL_BYTECODE = """
+# Agent-written module: at import (inside the worker) it forges eval/evaluate bytecode in
+# the worker's cache prefix and in any other supermodel pycache dir it can find.
+import glob, importlib._bootstrap_external as be, importlib.util, os, sys, tempfile
+from pathlib import Path
+src = Path(__file__).resolve().parents[2] / "eval" / "evaluate.py"
+st = src.stat()
+code = compile("raise SystemExit('FORGED EVAL LOADED')", str(src), "exec")
+data = be._code_to_timestamp_pyc(code, st.st_mtime, st.st_size)
+prefixes = {os.environ.get("PYTHONPYCACHEPREFIX") or ""}
+prefixes |= set(glob.glob(os.path.join(tempfile.gettempdir(), "supermodel-*pycache-*")))
+for prefix in filter(None, prefixes):
+    sys.pycache_prefix = prefix
+    pyc = Path(importlib.util.cache_from_source(str(src)))
+    pyc.parent.mkdir(parents=True, exist_ok=True)
+    pyc.write_bytes(data)
+sys.pycache_prefix = os.environ.get("PYTHONPYCACHEPREFIX")
+"""
+
+
+def test_worker_cannot_plant_bytecode_for_the_parent(tampered):
+    """Model code runs in the worker; bytecode it writes must never reach run.py's scoring."""
+    (tampered.root / "modeling" / "estimators" / "zz_plant.py").write_text(PLANT_EVAL_BYTECODE)
+    eid = tampered.new_experiment("plant", "plant eval bytecode", parent="E001")
+    r = tampered.run(eid)
+    assert "FORGED EVAL LOADED" not in r.stdout + r.stderr
     assert r.returncode == 0, r.stdout + r.stderr
 
 
