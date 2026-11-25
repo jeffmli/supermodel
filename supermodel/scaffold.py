@@ -2,6 +2,7 @@
 marked suggestions, the brief, the spec draft, memory files, ledger and notebooks."""
 from __future__ import annotations
 
+import hashlib
 import shutil
 import subprocess
 import uuid
@@ -16,6 +17,42 @@ from supermodel.util import log_decision, today
 
 LEDGER_HEADER = ("id\tparent\tcommit\teval_version\tmodel\tmetric\tmetric_sd\tdelta_vs_best\t"
                  "delta_vs_champion\tstatus\truntime_s\tdescription\ttracking_url\n")
+
+
+_SKIP_NAMES = {"__pycache__", ".DS_Store"}
+
+
+def _copy_tree(src: Path, root: Path) -> dict[str, str]:
+    written: dict[str, str] = {}
+    for item in sorted(src.rglob("*")):
+        if _SKIP_NAMES & set(item.parts):
+            continue
+        rel = item.relative_to(src)
+        dest = root / rel
+        if item.is_dir():
+            dest.mkdir(parents=True, exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, dest)
+            written[rel.as_posix()] = hashlib.sha256(dest.read_bytes()).hexdigest()
+    return written
+
+
+def copy_core(root: Path) -> None:
+    """Copy the kind-neutral core template into root."""
+    Path(root).mkdir(parents=True, exist_ok=True)
+    _copy_tree(paths.TEMPLATE_DIR, Path(root))
+
+
+def apply_overlay(root: Path, kind: str) -> dict[str, str]:
+    """Copy the kind's overlay over root; returns {relpath: sha256} of every file written."""
+    from supermodel import kinds
+    return _copy_tree(kinds.get(kind).template_dir, Path(root))
+
+
+def copy_template(root: Path, kind: str) -> None:
+    copy_core(root)
+    apply_overlay(root, kind)
 
 
 class AlreadyInitialized(RuntimeError):
@@ -134,17 +171,7 @@ def init_project(root: Path, *, source: str, task_type: str, target: str, id_col
     sugg = suggest(prof, task_type, target=target, entity_col=entity_col, time_col=time_col, query_col=query_col)
     pid = project_id or f"{root.name.lower().replace(' ', '-')[:30]}-{uuid.uuid4().hex[:8]}"
 
-    # static template tree
-    for item in paths.TEMPLATE_DIR.rglob("*"):
-        if "__pycache__" in item.parts or item.name == ".DS_Store":
-            continue
-        rel = item.relative_to(paths.TEMPLATE_DIR)
-        dest = root / rel
-        if item.is_dir():
-            dest.mkdir(parents=True, exist_ok=True)
-        else:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, dest)
+    copy_template(root, "supervised")
     (root / "data").mkdir(exist_ok=True)
     (root / "supermodel.yaml").write_text(render_config(project_id=pid, task=task, source=source, suggestions=sugg))
     (root / "eval" / "spec.md").write_text(spec_draft(answers))

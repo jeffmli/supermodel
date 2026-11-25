@@ -157,3 +157,10 @@ def test_session_start_injects_brief_and_state(fresh, anchor_env):
     assert "memory/state.md" in ctx and "not frozen" in ctx
     assert memory.session_log_path(root).exists()
     assert guards.session_context(root.parent) is None  # no-op outside a project
+
+
+def test_copy_template_overlays_kind(tmp_path):
+    scaffold.copy_template(tmp_path, "supervised")
+    assert (tmp_path / "runner" / "run.py").exists()          # core
+    assert (tmp_path / "modeling" / "base.py").exists()       # overlay
+    assert "model class" in (tmp_path / "CLAUDE.md").read_text()

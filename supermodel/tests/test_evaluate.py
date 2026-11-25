@@ -5,12 +5,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from supermodel import modeler, paths
+from supermodel import kinds, modeler
 
 
 def make_frozen(tmp_path, task="classification", n_classes=2):
     root = tmp_path / "proj"
-    shutil.copytree(paths.TEMPLATE_DIR / "eval", root / "eval", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(kinds.get("supervised").template_dir / "eval", root / "eval", ignore=shutil.ignore_patterns("__pycache__"))
     rng = np.random.default_rng(0)
     n = 400
     df = pd.DataFrame({"g": rng.integers(0, 40, n), "x": rng.normal(size=n)})

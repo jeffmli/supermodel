@@ -12,6 +12,7 @@ from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 TEMPLATE_DIR = PACKAGE_DIR / "template"
+KINDS_DIR = PACKAGE_DIR / "kinds"
 HOOK_SOURCE_DIR = PACKAGE_DIR / "hooks"
 
 

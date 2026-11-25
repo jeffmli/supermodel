@@ -32,8 +32,8 @@ def _chmod_writable(root: Path):
 @pytest.fixture(scope="session")
 def template_project(tmp_path_factory):
     root = tmp_path_factory.mktemp("template_project")
-    shutil.copytree(paths.TEMPLATE_DIR, root, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__"))
+    from supermodel import scaffold
+    scaffold.copy_template(root, "supervised")
     from supermodel.testing.project import FAKES_MODULE
     (root / "modeling" / "estimators" / "testing_fakes.py").write_text(FAKES_MODULE)
     sys.path.insert(0, str(root))

@@ -1,0 +1,31 @@
+# Supermodel project
+Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
+If there is no Supermodel project in this folder yet, run /init-project and start with the intake interview. Ask one question at a time.
+Task, target, metrics and split policy are in supermodel.yaml. Don't ask for them; read them.
+Never write the split, holdout or metric sections. Suggest; the modeler decides.
+Route requests with the routing table below. Don't ask the user which folder or command to use.
+The unit of work is a model class (steps + estimator) in modeling/. Train, predict and score it only via runner/.
+New preprocessing/features -> modeling/steps/, new algorithms -> modeling/estimators/,
+new structure -> modeling/model_classes/. experiments/ holds config and results only. Never write Python there.
+Never compute metrics yourself; runner/run.py scores with eval/evaluate.py.
+Never pass validation rows to fit, including for early stopping.
+Freeze, pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
+A result within metric_sd is inconclusive, not an improvement. Say so plainly.
+End sessions with /wrap-up.
+
+## Routing table
+| You say something like | Claude does |
+|---|---|
+| "Set this up for the churn data", or opening Claude in a folder with no Supermodel project | `/init-project`: intake interview, schema-only profile, brief, scaffold, suggested split/holdout/metric for the modeler to confirm |
+| "The target definition changed", "we learned the predictions are made weekly" | `/brief`: update memory/brief.md, log a decision, flag conflicts with the frozen eval |
+| "Look at X", "why is Y missing so often?" | `/eda <question>`: new notebook from the template, dev data only (schema-only before freeze) |
+| "Lock in the splits" | `supermodel check`; if complete, tell the modeler to run `supermodel freeze` then `sudo supermodel pin --reason "initial freeze"` |
+| "Try target encoding instead of one-hot" | `/new-experiment` with the same model class and estimator, new steps list; add the step to modeling/steps/ (with a test) if missing |
+| "Try LightGBM instead" | `/new-experiment` with the same steps, new estimator |
+| "Build a two-stage model" | New family in modeling/model_classes/ (with a test), then an experiment that uses it |
+| "Run E014 again with seed 7" | `/new-experiment` with E014 as parent, changing only `seed` |
+| "Score this new file with the champion" | `python runner/predict.py --model champion/model --data <file> --out <file>` |
+| "How are we doing?", "what's best?" | `/status` (no new runs) |
+| "Make E014 the champion" | Summarize the case, then tell the modeler: `supermodel crown E014 --reason "..."` |
+| "Is this good enough to ship?" | Tell the modeler: `supermodel promote` (scores the current champion once on the holdout) |
+| "Let's stop here" | `/wrap-up` |
