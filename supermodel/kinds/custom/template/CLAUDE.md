@@ -14,6 +14,7 @@ End sessions with /wrap-up.
 ## Routing table
 | You say something like | Claude does |
 |---|---|
+| "The score should be X instead", "here's more context" (before freeze) | `/setup <context>`: update the guesses, draft the evaluator, one summary. Don't ask setup questions |
 | "Look at X", "what do the cases look like?" | `/eda <question>`: new notebook, dev cases only (eval/cases/dev) |
 | "Try a different allocation rule" | New class in modeling/methods/ with `@register_method("name")` (subclass `Method`), then `/new-experiment` with that `method.name` |
 | "Try the same method with a smaller step" | `/new-experiment` changing only `method.params` |

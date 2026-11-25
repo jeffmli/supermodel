@@ -11,7 +11,7 @@ Supermodel lets you train and evaluate any ML model by talking to Claude Code. T
 - **Just works.** You say what you want ("look at the class balance", "try LightGBM with target encoding", "what's our best model?"), and Claude knows which folder, command and pipeline step to use without being told.
 - **Trustworthy by construction.** Splits and scoring are frozen and hashed, preprocessing and early stopping see only training rows, and results are written by the runner, not typed by the agent. The rules that protect results are pinned outside the agent's reach.
 - **The modeler owns the evaluation design.** The split policy, holdout and metric are defined by the modeler. Supermodel validates them but never picks them.
-- **Task-agnostic.** Classification, regression, ranking, forecasting or a custom task, set in `supermodel.yaml`.
+- **Task-agnostic.** Supermodel is a shared core plus pluggable project kinds: `supervised` (classification, regression, ranking, forecasting) and `custom` (any method scored by a modeler-written evaluator), selected by `kind:` in `supermodel.yaml`. See Project kinds.
 - **Model classes, not loose parts.** Preprocessing, feature engineering and the estimator are bundled into one model class with one fit, one predict and one saved artifact, so any experiment can be rerun or deployed exactly.
 - **One champion.** Exactly one model, chosen by the modeler, is eligible for promotion at any time.
 - **Clean separation.** All modeling logic lives in `modeling/`, orchestration in `runner/`. Experiments are config only.
@@ -40,48 +40,54 @@ What using Supermodel looks like from an empty folder to a first result:
 
 1. **Install once per machine.** Copy the skill into Claude Code, then run `sudo supermodel install` in your own terminal. It writes the managed settings and the root-owned hook scripts. This is the only step that needs admin rights before you have data.
 2. **Open Claude Code in a new project folder** with your data in `data/` (or a path to it), and say what you're trying to do in plain words, for example "I want to predict which users will churn."
-3. **Answer the intake interview.** Claude runs `/init-project`, asks about the project one question at a time (see First run: project intake), takes a schema-only look at the data, writes `memory/brief.md`, and scaffolds the repo with a draft `supermodel.yaml`.
-4. **Decide the evaluation design.** Claude suggests a split policy, holdout and metric based on your answers and the data's structure, and explains each one. You edit or accept them in `supermodel.yaml`.
+3. **Give Claude your context.** `/init-project` creates a blank project (`kind: unset`). You then say what you want to build, with whatever you have: a sentence, a doc or a data path. Claude runs `/setup` (see First run: setup from context): it infers the kind and the configuration, takes a schema-only look at the data, writes `memory/brief.md` with its open questions, and fills `supermodel.yaml` with marked guesses. There is no interview.
+4. **Decide the evaluation design.** Claude has suggested a split policy, holdout and metric (or, for custom projects, the evaluation section and an evaluator draft) from your context and the data's structure, and explained each one. You edit or accept them in `supermodel.yaml`, deleting each `# suggested:` marker.
 5. **Freeze and pin**, in your own terminal: `supermodel freeze`, then `sudo supermodel pin --reason "initial freeze"`.
 6. **Run the baseline.** Say "run the baseline". Claude creates E001 from the baseline estimator for your task type and runs it.
 7. **Iterate.** Ask for EDA, new features or new models in plain language. When you like a result, crown it with `supermodel crown`; when you're ready to check it, run `supermodel promote`.
 8. **End each session** with "let's stop here", which runs `/wrap-up`.
 
-## First run: project intake
+## Project kinds
 
-The first time Supermodel runs in a folder, Claude interviews the modeler before scaffolding anything. The goal is to understand the problem well enough to suggest a sensible evaluation design and to catch leakage risks before any modeling starts. The answers are saved in `memory/brief.md`, so later sessions never need to ask again.
+Supermodel is a shared core plus pluggable kind packs, selected by `kind:` in `supermodel.yaml` (`supervised`, `custom`, or `unset` before setup; a config with no `kind:` key means supervised). The design is in [`docs/superpowers/specs/2026-11-25-project-kinds-design.md`](superpowers/specs/2026-11-25-project-kinds-design.md). The core never changes when a kind is added.
 
-**How the interview runs**
-
-- One question at a time, in plain language, with an example answer for each. Multiple-choice where the options are known (task type, entity repetition), free text otherwise.
-- The modeler can answer "not sure". Claude records it as an open question in the brief instead of guessing.
-- After the questions about data, Claude runs a schema-only profile of the source (columns, types, row count, ID uniqueness, repeated entities, time range) and asks follow-ups about anything surprising, such as "user_id repeats about 10 times per user; is each row a different month?"
-- At the end, Claude reads the brief back as a summary and asks the modeler to confirm or correct it before writing any files.
-
-**Questions**
-
-| Topic | Question | Why it matters |
+| Core (every kind) | Supervised pack | Custom pack |
 |---|---|---|
-| Purpose | What decision or product will the predictions feed, and who acts on them? | Sets the metric and what "good enough" means |
-| Prediction moment | What is one prediction: for which entity, made at what moment, about what future window? | Defines what information is allowed in features; the main leakage guard |
-| Target | What exactly is the target, and how and when does it get recorded? | Catches labels defined after the fact or with a delay |
-| Task type | Is this classification, regression, ranking, forecasting, or something else? | Sets the suggested split, metrics and baseline |
-| Data | Where is the data, how was it collected, and what is one row? | Grounds the schema profile and the row ID |
-| Structure | Does the same entity appear in more than one row? Does time order matter? | Decides between group, time and plain splits |
-| Cost of errors | Which mistakes cost more, and roughly by how much? | Chooses between AUC, PR AUC, cost-weighted metrics and threshold work |
-| Current approach | What is used today, and what score or rule would a model need to beat? | Sets the real baseline and the promote bar |
-| Constraints | Any limits on interpretability, latency, retraining frequency, fairness or regulation? | Rules out model families early |
-| Known risks | Are any columns created after the prediction moment, or derived from the target? | Seeds the leakage rules in `eval/spec.md` |
-| Context | Any docs, dashboards or prior work Claude should read? | Linked from the brief |
+| `runner/run.py`: pin check, dirty-tree check, commit, subprocess plus timeout, ledger write, keep rule | X/y/meta contract, `ModelClass`, steps, estimators, registry | `Method` interface plus registry in `modeling/methods/` |
+| `runner/ledger.py`, keep rule, statuses | `eval/build_splits.py`, folds, sealed holdout | `eval/evaluate.py` written with the modeler, plus optional sealed holdout cases |
+| Champion lifecycle (`crown`, `promote`, `history.tsv`, staleness) | `eval/metrics.py`, built-in metric names and directions | Evaluator result contract |
+| Pin and manifest hashing, guards, hooks, managed settings | Config sections `task`, `split`, `holdout`, `metric` | Config section `evaluation` |
+| Memory: brief, state, decisions, sessions, `/wrap-up`, `/status` | Suggestions for split, holdout and metric, plus leakage rules | Suggested evaluation section and evaluator draft |
+| Experiments folder, `/new-experiment`, config-only rule | Leakage-aware EDA helpers | Generic EDA notebook |
+| Config sections `project`, `kind`, `data`, `keep_rule`, `promote`, `run` | Baseline estimators per task type | Baseline is whatever method the modeler names first |
+
+**Custom kind.** Methods are registered `Method` classes in `modeling/methods/`. The evaluator `eval/evaluate.py` uses `eval/helpers.py` (`check()`, `result()`) and is frozen and pinned at freeze. Dev cases live in `eval/cases/dev/`. Optional holdout cases in `eval/cases/holdout/` are encrypted at freeze and the plaintext deleted. A failed check is a `crash` row; on the holdout it is a counted failed read. Evaluator authors must not put case data in check `detail` strings, because details are persisted to `champion.json` and `memory/decisions.md`. In custom projects the Bash guard blocks any command that mentions "holdout".
+
+## First run: setup from context
+
+Setup is two steps, and neither is an interview.
+
+1. `supermodel init [--project-id ID] [--brief FILE]` (run by `/init-project`) creates a blank project with `kind: unset`. The modeler can run `sudo supermodel install --project "$PWD"` right away. With kind flags, `init` also configures in one step.
+2. The modeler gives whatever context they have: a sentence, a doc, a data path. Claude runs `/setup`:
+   1. reads the context and profiles any data with `supermodel profile <path> [--target col]` (schema only);
+   2. infers the kind and every value (supervised: task, target, ID/time/query/series columns, split, holdout, metric; custom: primary score and direction, likely checks, whether holdout cases make sense);
+   3. runs `supermodel configure --kind {supervised,custom} ... --brief FILE --answers FILE`, which applies the kind's overlay and writes its config sections. Every guessed pinned value is marked `# suggested: <reason>`;
+   4. for custom, drafts `eval/evaluate.py`, leaving `SUPERMODEL_TODO` on anything uncertain;
+   5. puts what it could not infer into `memory/brief.md` as open questions;
+   6. replies with one summary: the kind, its guesses with reasons, the open questions, and the freeze and pin commands for the modeler's own terminal.
+
+Claude asks a question only when no runnable configuration is possible, and then only one.
+
+**Reconfiguring.** `/setup` can be re-run until freeze to update guesses or switch the kind. `configure` refuses after freeze. Switching kind refuses if any overlay file was edited or the ledger has rows, unless `--force`.
 
 **What it produces**
 
-- `memory/brief.md`: the confirmed answers, open questions and links, kept under 60 lines. It changes rarely; each change is logged in `decisions.md`.
-- `supermodel.yaml`: `task` and `data` filled from the brief; `split`, `holdout` and `metric` filled with Claude's suggestions, each marked `# suggested: confirm before freeze` with a one-line reason. Freeze refuses while any `suggested` marker remains, so the modeler has to read and accept each one.
-- `eval/spec.md`: a first draft of the leakage rules, built from the prediction-moment and known-risk answers.
+- `memory/brief.md`: the inferred context, open questions and links, kept under 60 lines. It changes rarely; each change is logged in `decisions.md`.
+- `supermodel.yaml`: kind-specific sections filled with guesses, each marked `# suggested: <reason>`. Freeze refuses while any `# suggested:` marker or `SUPERMODEL_TODO` remains, so the modeler has to read and accept each one. This, not any interview, is what the trust guarantee rests on.
+- Supervised: `eval/spec.md`, a first draft of the leakage rules from the context. Custom: an `eval/evaluate.py` draft.
 - The rest of the scaffold, as listed under Commands.
 
-If `/init-project` runs in a folder that already has a Supermodel project, it stops and offers `/brief` instead, which re-runs the relevant questions and updates the brief.
+If `/init-project` runs in a folder that already has a Supermodel project, it stops and offers `/setup` or `/brief`. `/brief` updates the brief from new context.
 
 ## Directory layout and folder contracts
 
@@ -594,7 +600,7 @@ The Bash hook catches accidents such as `sed -i` and `>` redirects, but it is pa
 
 | You say something like | Claude does |
 |---|---|
-| "Set this up for the churn data", or opening Claude in a folder with no Supermodel project | `/init-project`: runs the intake interview, profiles the data schema, writes the brief, scaffolds, and suggests split, holdout and metric for the modeler to confirm |
+| "Set this up for the churn data", or opening Claude in a folder with no Supermodel project | `/init-project` for a blank project, then `/setup`: infers the kind and configuration from the context, profiles the data schema, writes the brief, and marks suggested values for the modeler to confirm |
 | "The target definition changed", "we learned the predictions are made weekly" | `/brief`: updates the brief and logs a decision; flags anything that now conflicts with the frozen eval |
 | "Look at X", "why is Y missing so often?" | `/eda`: new notebook from the template, dev data only (schema-only before freeze) |
 | "Lock in the splits" | Checks that `split`, `holdout` and `metric` are complete, then tells the modeler to run `supermodel freeze` and `sudo supermodel pin` in their terminal |
@@ -614,8 +620,9 @@ Agent-run slash commands:
 
 | Command | Does |
 |---|---|
-| `/init-project` | Runs the intake interview and a schema-only data profile, writes `memory/brief.md` after the modeler confirms it, then scaffolds folders, CLAUDE.md files, `supermodel.yaml` (with `split`, `holdout` and `metric` filled as marked suggestions the modeler must confirm), registries, the tabular model class, baseline estimators, an empty ledger and `state.md`; creates `eda/00-overview.ipynb`; prints install steps for managed settings and hooks |
-| `/brief` | Re-runs the relevant intake questions and updates `memory/brief.md`; logs a decision |
+| `/init-project` | Runs `supermodel init`: scaffolds a blank project (`kind: unset`) with the core folders, CLAUDE.md files, `supermodel.yaml`, registries, the tabular model class, baseline estimators, an empty ledger and `state.md`; creates `eda/00-overview.ipynb`; prints install steps for managed settings and hooks |
+| `/setup <context>` | Infers the kind and configuration from the context, runs `supermodel configure`, marks guesses `# suggested:`, drafts the evaluator for custom projects, lists open questions in the brief, replies with one summary |
+| `/brief` | Updates `memory/brief.md` from new context; logs a decision |
 | `/eda <question>` | Copies `eda/_template.ipynb` to `eda/YYYY-MM-DD-<slug>.ipynb` with the question in the first cell |
 | `/new-experiment <hypothesis>` | Creates the next `E###` folder from a parent; runs it with `runner/run.py` once the config is ready |
 | `/status` | Summarizes best, champion, recent runs and next steps |
@@ -637,7 +644,7 @@ Modeler-run CLI commands (need a terminal, and sudo or the passphrase where note
 ```
 # Supermodel project
 Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
-If there is no Supermodel project in this folder yet, run /init-project and start with the intake interview. Ask one question at a time.
+If there is no Supermodel project in this folder yet, run /init-project; then run /setup with whatever context the modeler gives. Don't ask setup questions.
 Task, target, metrics and split policy are in supermodel.yaml. Don't ask for them; read them.
 Never write the split, holdout or metric sections. Suggest; the modeler decides.
 Route requests with the routing table below. Don't ask the user which folder or command to use.
@@ -779,7 +786,7 @@ Supermodel counts as working when a synthetic end-to-end suite passes. The suite
 
 The build runs in five phases, ordered so the eval contract, the trust anchor and the interfaces work before anything depends on them. Each phase is done when its check passes on two real datasets with different task types, for example one classification and one regression.
 
-1. **Intake and scaffold.** Write the intake interview and schema profile in `/init-project`, `/brief`, the folder CLAUDE.md files with the routing table, `supermodel.yaml` with marked suggestions for the modeler-owned sections, and the memory files.
+1. **Intake and scaffold.** Write `/init-project`, `/setup` (setup from context) and the schema profile, `/brief`, the folder CLAUDE.md files with the routing table, `supermodel.yaml` with marked suggestions for the modeler-owned sections, and the memory files.
    - Done when a fresh folder goes from "I want to predict X" to a confirmed brief and the full tree in one conversation, freeze refuses while a `suggested` marker remains, and a new Claude Code session receives `brief.md` and `state.md` through the SessionStart hook.
 2. **Eval contract and trust anchor.** Write `build_splits.py` with all six split policies and their checks, `metrics.py`, `evaluate.py` with validation, the manifest, `supermodel freeze` with the terminal confirmation and holdout encryption, `sudo supermodel pin`, and the managed settings and root-owned hooks.
    - Done when freeze fails on a missing field; editing one byte of a split, the runner, a hook or `supermodel.yaml`'s pinned sections is detected; the agent is blocked from writing to `eval/`, `.claude/` and `champion/` through Edit, Write and Bash (tested with `sed -i`, `>` and `chmod`); and the agent can't read the holdout.

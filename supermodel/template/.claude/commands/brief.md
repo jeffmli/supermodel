@@ -5,7 +5,6 @@ argument-hint: [what changed]
 The modeler says the project definition changed: $ARGUMENTS
 
 1. Read memory/brief.md and supermodel.yaml.
-2. Re-ask only the intake questions this change touches, one at a time, with an example answer each. "Not sure" is recorded as an open question, never guessed.
-3. Read the revised brief back as a summary and ask the modeler to confirm before writing.
-4. Update memory/brief.md (keep it under 60 lines) and append a dated entry to memory/decisions.md explaining the change.
-5. Flag anything that now conflicts with the frozen eval (prediction moment, target definition, time gap, leakage rules in eval/spec.md). Do not edit eval/ or the split/holdout/metric sections; if the eval must change, tell the modeler the exact command: `sudo supermodel unfreeze --reason "..."`.
+2. Update the brief from the new context. Change only what the context touches. Anything unclear goes in the brief as an open question; do not ask and do not guess.
+3. Update memory/brief.md (keep it under 60 lines), append a dated entry to memory/decisions.md explaining the change, then reply with one short summary of what changed and the open questions.
+4. Flag anything that now conflicts with the frozen eval (prediction moment, target definition, time gap, leakage rules in eval/spec.md). Do not edit eval/ or the split/holdout/metric sections; if the eval must change, tell the modeler the exact command: `sudo supermodel unfreeze --reason "..."`.

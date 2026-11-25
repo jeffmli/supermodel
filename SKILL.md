@@ -1,6 +1,6 @@
 ---
 name: supermodel
-description: Train and evaluate ML models by talking to Claude Code inside a Supermodel project — frozen, hashed splits and scoring; model classes (steps + estimator) in modeling/; orchestration in runner/; config-only experiments with a runner-written ledger; one modeler-crowned champion. Use when the user wants to start a modeling project ("I want to predict which users churn"), explore data, try features or models, check what's best, crown or promote a model, or wrap up a modeling session, or when supermodel.yaml exists in the working directory.
+description: Run trustworthy experiments by talking to Claude Code inside a Supermodel project, with a frozen, pinned evaluator, a runner-written ledger and one modeler-crowned champion. Two kinds. supervised: ML models on tabular data, with hashed splits and model classes (steps + estimator). custom: any method scored by an evaluator the modeler writes (allocation, optimization, simulation), with registered Methods and optional sealed holdout cases. Use when the user wants to start a project ("I want to predict which users churn", "break this goal into segment targets"), explore data, try features, models or methods, check what's best, crown or promote a result, or wrap up a session, or when supermodel.yaml exists in the working directory.
 ---
 
 # Supermodel
@@ -12,15 +12,22 @@ A repo scaffold plus engine (`pip install -e <this folder>` gives the `supermode
 2. Copy `commands/init-project.md` to `~/.claude/commands/`.
 3. In a new project, after `/init-project`: `sudo supermodel install --project "$PWD"` writes the managed settings (`allowManagedHooksOnly`, deny rules) and root-owned hooks.
 
-## No project yet → `/init-project`
-Follow `commands/init-project.md`: intake interview one question at a time, schema-only `supermodel profile`, confirm the brief, then `supermodel init ...`. Claude suggests split, holdout and metric (marked `# suggested:`); the modeler confirms them. Freeze refuses while any marker remains.
+## No project yet: `/init-project`, then `/setup`
+Setup is two steps and never an interview.
+1. `/init-project` (`commands/init-project.md`) runs `supermodel init`, which creates a blank project with `kind: unset`, and prints the `sudo supermodel install --project "$PWD"` step.
+2. The modeler gives whatever context they have: a sentence, a doc, a data path. Claude runs the project's `/setup`: it reads the context, profiles any data with `supermodel profile`, infers the kind and every value, runs `supermodel configure --kind supervised|custom ...`, marks each guessed pinned value `# suggested: <reason>`, drafts `eval/evaluate.py` for custom projects (leaving `SUPERMODEL_TODO` where unsure), puts open questions in `memory/brief.md`, and replies with one summary. It asks a question only when no runnable configuration is possible, and then only one.
+Freeze refuses while any `# suggested:` marker or `SUPERMODEL_TODO` remains, so the modeler reads and accepts each guess. `/setup` can be re-run until freeze to update guesses or switch the kind.
+
+## Kinds
+- **supervised**: tabular ML. Frozen hashed splits, sealed holdout, model classes (steps + estimator) in `modeling/`.
+- **custom**: any method scored by `eval/evaluate.py` (uses `eval/helpers.py` `check()` and `result()`), frozen and pinned at freeze. Methods are registered `Method` classes in `modeling/methods/`. Dev cases in `eval/cases/dev/`; optional holdout cases in `eval/cases/holdout/` are encrypted at freeze. A failed check is a crash row. Never put case data in check `detail` strings; they are persisted. The Bash guard blocks any command that mentions "holdout".
 
 ## Inside a project
-The project's own `CLAUDE.md` holds the rules and the routing table; per-folder `CLAUDE.md` files hold folder contracts; `.claude/commands/` holds `/brief`, `/eda`, `/new-experiment`, `/status`, `/wrap-up`. Key rules:
+The project's own `CLAUDE.md` holds the rules and the routing table; per-folder `CLAUDE.md` files hold folder contracts; `.claude/commands/` holds `/setup`, `/brief`, `/eda`, `/new-experiment`, `/status`, `/wrap-up`. Key rules:
 - Never write the split, holdout or metric sections; never edit `eval/`, `champion/`, `experiments/ledger.tsv`, or `results.json`.
-- New preprocessing → `modeling/steps/`, algorithms → `modeling/estimators/`, structure → `modeling/model_classes/`, each registered and tested (`python -m pytest modeling/tests -q`). Experiments are config only.
+- Supervised: new preprocessing → `modeling/steps/`, algorithms → `modeling/estimators/`, structure → `modeling/model_classes/`, each registered and tested (`python -m pytest modeling/tests -q`). Custom: new methods go in `modeling/methods/`. Experiments are config only.
 - Run with `python runner/run.py E###`. Within `metric_sd` is inconclusive — say so.
-- Modeler-only, in their own terminal: `supermodel freeze`, `sudo supermodel pin --reason "..."`, `supermodel crown E### --reason "..."`, `supermodel promote`, `sudo supermodel unfreeze --reason "..."`. Tell them the exact command.
+- Modeler-only, in their own terminal: `supermodel freeze`, `sudo supermodel pin --reason "..."`, `supermodel crown E### --reason "..."`, `supermodel promote`, `sudo supermodel unfreeze --reason "..."`, `sudo supermodel install --project "$PWD"`. Tell them the exact command.
 
 ## Self-test
 `supermodel selftest` (or `pytest supermodel/tests`) runs test layers 1–4 — unit, contract, end-to-end on four synthetic datasets with fake models, and enforcement — on CPU in a few minutes. `supermodel/testing/` ships the generators, fakes (`ConstantEstimator`, `OracleEstimator`, `ValPeekingEstimator`, …) and the generic contract checks so a new model class can be tested against the same contracts. Layer 5 (agent routing smoke test via `claude -p`) is run separately before releases.
