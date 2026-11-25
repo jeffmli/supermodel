@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 
 from supermodel import config as C
@@ -31,6 +33,7 @@ RUNNER_AGENT_EDITABLE = ("runner/train.py", "runner/predict.py", "runner/CLAUDE.
 # empty one runs no code, so it is skipped while empty and unpinned (legacy pins verify);
 # any content in it is a mismatch.
 RUNNER_INIT = "runner/__init__.py"
+EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 IGNORED_PARTS = {"__pycache__", ".DS_Store"}
 
 
@@ -66,14 +69,44 @@ def hook_files() -> list[Path]:
     return sorted(d.glob("*.py")) if d.exists() else []
 
 
-def runner_files(root: Path) -> list[Path]:
-    """Every file under runner/ that the pin covers (all but the agent-editable ones)."""
-    rd = Path(root) / "runner"
-    if not rd.exists():
-        return []
-    return sorted(p for p in rd.rglob("*")
-                  if p.is_file() and not (set(p.relative_to(root).parts) & IGNORED_PARTS)
-                  and p.relative_to(root).as_posix() not in RUNNER_AGENT_EDITABLE)
+def runner_entries(root: Path) -> dict[str, str]:
+    """Hash every entry under runner/ that the pin covers (all but the agent-editable files).
+
+    Symlinks (to files or directories, at any depth) are never followed: each is recorded
+    as "symlink:<target>", so a runner/kind -> elsewhere/ package is a mismatch like any
+    new file. Any other non-regular entry (fifo, socket, device) is recorded as "special".
+    """
+    root = Path(root)
+    rd = root / "runner"
+    out: dict[str, str] = {}
+    if rd.is_symlink():
+        return {"runner": "symlink:" + os.readlink(rd)}
+    if not rd.is_dir():
+        return out
+    for dirpath, dirnames, filenames in os.walk(rd, followlinks=False):
+        here = Path(dirpath)
+        keep = []
+        for d in dirnames:
+            p = here / d
+            if d in IGNORED_PARTS:
+                continue
+            if p.is_symlink():
+                out[p.relative_to(root).as_posix()] = "symlink:" + os.readlink(p)
+            else:
+                keep.append(d)
+        dirnames[:] = keep
+        for name in filenames:
+            p = here / name
+            rel = p.relative_to(root).as_posix()
+            if name in IGNORED_PARTS or rel in RUNNER_AGENT_EDITABLE:
+                continue
+            if p.is_symlink():
+                out[rel] = "symlink:" + os.readlink(p)
+            elif stat.S_ISREG(p.lstat().st_mode):
+                out[rel] = sha256_file(p)
+            else:
+                out[rel] = "special"
+    return out
 
 
 def compute_hashes(root: Path, pinned: dict | None = None) -> dict:
@@ -84,11 +117,10 @@ def compute_hashes(root: Path, pinned: dict | None = None) -> dict:
     h: dict = {"files": {}, "config_sections": {}, "hooks": {}}
     for p in eval_files(root):
         h["files"][str(p.relative_to(root))] = sha256_file(p)
-    for p in runner_files(root):
-        rel = p.relative_to(root).as_posix()
-        if rel == RUNNER_INIT and rel not in pinned_files and p.stat().st_size == 0:
+    for rel, digest in sorted(runner_entries(root).items()):
+        if rel == RUNNER_INIT and rel not in pinned_files and digest == EMPTY_SHA256:
             continue
-        h["files"][rel] = sha256_file(p)
+        h["files"][rel] = digest
     for rel in PINNED_RUNNER:
         if rel not in h["files"]:
             h["files"][rel] = "absent"

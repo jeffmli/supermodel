@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 import pytest
+from pathlib import Path
 
 from supermodel import integrity, paths
 from supermodel.testing.project import Project
@@ -135,6 +136,34 @@ def test_shadowing_compiled_extension_is_detected(tampered):
     """A compiled extension is imported before the pinned runner/ledger.py."""
     (tampered.root / "runner" / "ledger.cpython-312-darwin.so").write_bytes(b"\x00not really an extension")
     assert "runner/ledger.cpython-312-darwin.so" in verify(tampered).stdout
+
+
+def test_symlinked_kind_package_is_detected(tampered, tmp_path):
+    """A symlink runner/kind -> a package elsewhere would shadow runner/kind.py."""
+    pkg = tmp_path / "elsewhere" / "kind"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (tampered.root / "runner" / "kind").symlink_to(pkg, target_is_directory=True)
+    assert "runner/kind" in verify(tampered).stdout
+
+
+def test_forged_runner_bytecode_is_never_loaded(tampered):
+    """runner/__pycache__ is not pinned, so run.py must never read project bytecode: a
+    .pyc whose header matches kind.py / ledger.py (mtime and size) must not replace them."""
+    import importlib._bootstrap_external as be
+    import importlib.util
+    for name in ("kind", "ledger"):
+        src = tampered.root / "runner" / f"{name}.py"
+        st = src.stat()
+        code = compile("raise SystemExit('FORGED BYTECODE LOADED')", str(src), "exec")
+        pyc = Path(importlib.util.cache_from_source(str(src)))
+        pyc.parent.mkdir(exist_ok=True)
+        pyc.write_bytes(be._code_to_timestamp_pyc(code, st.st_mtime, st.st_size))
+    assert verify(tampered).returncode == 0
+    eid = tampered.new_experiment("bytecode", "forged bytecode", parent="E001")
+    r = tampered.run(eid)
+    assert "FORGED BYTECODE LOADED" not in r.stdout + r.stderr
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_editing_agent_editable_runner_file_is_not_a_pin_problem(tampered):

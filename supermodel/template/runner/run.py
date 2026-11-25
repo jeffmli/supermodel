@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -20,6 +21,14 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+# Never read bytecode from the project: runner/__pycache__ (like eval/__pycache__) is not
+# pinned, so a forged .pyc matching a pinned module's mtime and size would otherwise run
+# in its place. A fresh cache prefix makes every import here, and in the worker, compile
+# from the hashed source. Set before any project import.
+PYCACHE_PREFIX = tempfile.mkdtemp(prefix="supermodel-pycache-")
+sys.pycache_prefix = PYCACHE_PREFIX
+atexit.register(shutil.rmtree, PYCACHE_PREFIX, ignore_errors=True)
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -121,7 +130,7 @@ def paired_vs_best(per_unit: list[float] | None, best: dict | None, direction: s
 
 
 def run_worker(exp_id: str, out_dir: Path, timeout_s: float, log) -> tuple[int | None, str]:
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=PYCACHE_PREFIX)
     proc = subprocess.Popen([sys.executable, "-m", "runner.kind", "produce", "--config", exp_id, "--out", str(out_dir)],
                             cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
                             start_new_session=True)
