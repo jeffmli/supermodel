@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -184,15 +185,17 @@ def cmd_eda(a):
     else:
         print("give a question, or --render <notebook.py>", file=sys.stderr)
         return 2
+    edit_command = shlex.join(["marimo", "edit", "--no-sandbox", str(nb.resolve())])
     if a.no_render:
+        print(f"Open the editable notebook:\n{edit_command}")
         return 0
     try:
         html = eda.render(nb)
     except Exception as exc:  # noqa: BLE001
         print(str(exc), file=sys.stderr)
         return 1
-    print(f"Rendered {html.relative_to(root.resolve())} (open it in a browser; `marimo edit {nb.relative_to(root.resolve())}` "
-          "to work on it interactively)")
+    print(f"Rendered {html} (open it in a browser)")
+    print(f"Open the editable notebook:\n{edit_command}")
     return 0
 
 

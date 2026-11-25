@@ -9,5 +9,5 @@ Notebooks are marimo .py files. Each one renders to a static .html next to it th
 1. Run `supermodel eda "$ARGUMENTS"`. It writes eda/YYYY-MM-DD-<slug>.py, runs it, and renders eda/YYYY-MM-DD-<slug>.html.
 2. Add cells that answer the question. Write each cell as a `@app.cell` function, like the existing ones. A cell's last expression is what it shows, so end with a table or a value rather than calling display(). Use `eda.load(mo.notebook_dir().parent)`: it loads dev rows only after freeze, and nothing target-related before freeze. Never load eval/splits/holdout.*. Give every variable a unique name across cells, or prefix it with `_` to keep it local to its cell.
 3. Run `supermodel eda --render eda/<file>.py` to execute the notebook and refresh its .html. Fix any failing cell.
-4. Summarize the answer in 2-5 lines, and tell the modeler which .html file to open. For interactive work they can run `marimo edit eda/<file>.py`.
+4. Summarize the answer in 2-5 lines, link the rendered HTML, and give the exact editable-notebook command printed by Supermodel, including the absolute path under eda/.
 5. If a finding should change what gets modeled, append one line to memory/decisions.md. If a transform proves useful, move it into modeling/steps/ as a registered step with a test.
