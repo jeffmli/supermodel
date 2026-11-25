@@ -131,7 +131,7 @@ def test_manifest_and_pin_detect_tampering(tmp_path):
         pin = json.loads(integrity.pin_path(p.root).read_text())
         assert {"eval/splits/dev.parquet", "eval/manifest.json", "runner/run.py", "runner/ledger.py",
                 "runner/data.py", "runner/kind.py", "champion/champion.json"} <= set(pin["hashes"]["files"])
-        assert set(pin["hashes"]["config_sections"]) == set(C.PINNED_SECTIONS)
+        assert set(pin["hashes"]["config_sections"]) == set(C.PINNED_SECTIONS) | {"kind"}
         assert len(pin["hashes"]["hooks"]) == 4
         # comments / data / run sections don't break the pin
         y = p.root / "supermodel.yaml"

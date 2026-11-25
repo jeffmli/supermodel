@@ -51,6 +51,8 @@ def protected_reason(p: Path, root: Path, frozen: bool) -> str | None:
         return "champion/ is written only by `supermodel crown` / `supermodel promote`"
     if _under(p, root / ".claude"):
         return ".claude/ holds settings; guards are not editable by the agent"
+    if p == (root / ".supermodel" / "overlay.json").resolve(strict=False):
+        return ".supermodel/overlay.json records the kind's template files; only `supermodel configure` writes it"
     if p == (root / "experiments" / "ledger.tsv").resolve(strict=False):
         return "ledger.tsv is written only by runner/ledger.py"
     if _under(p, root / "experiments"):

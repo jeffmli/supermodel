@@ -263,6 +263,7 @@ def test_bash_guard_allows_normal_work(p, command):
 
 
 @pytest.mark.parametrize("rel", ["experiments/ledger.tsv", ".claude/settings.json", "champion/champion.json",
+                                 ".supermodel/overlay.json",
                                  "eval/metrics.py", "experiments/E002-x/feature.py",
                                  "experiments/E001-baseline-for-the-task-type/results.json"])
 def test_write_and_edit_tools_blocked(p, rel):
@@ -275,6 +276,12 @@ def test_write_allowed_in_agent_folders(p):
     for rel in ("modeling/steps/new_feature.py", "memory/state.md", "eda/q.ipynb",
                 "experiments/E002-x/notes.md"):
         assert tool(p, "Write", p.root / rel).returncode == 0, rel
+
+
+def test_overlay_record_is_protected(p):
+    assert (p.root / ".supermodel" / "overlay.json").exists()
+    r = bash(p, "echo '{}' > .supermodel/overlay.json")
+    assert r.returncode == 2 and "overlay.json" in r.stderr
 
 
 def test_holdout_unreadable(p):

@@ -5,7 +5,7 @@ Modeler-run (terminal; sudo or passphrase where noted):
   supermodel promote | sudo supermodel unfreeze --reason ... | sudo supermodel install [--project PATH]
   supermodel selftest
 Agent-usable helpers (called by the slash commands):
-  supermodel init | profile | check | verify | new-experiment | eda | status | state | wrap-up
+  supermodel init | configure | profile | check | verify | new-experiment | eda | status | state | wrap-up
 """
 from __future__ import annotations
 
@@ -23,22 +23,54 @@ def _root(args) -> Path:
     return paths.require_project_root(getattr(args, "root", None))
 
 
+def _kind_opts(a) -> dict:
+    """Supervised kind flags -> configure options (None when not given)."""
+    return {"source": a.data, "task_type": a.task, "target": a.target,
+            "id_cols": a.id_cols.split(",") if a.id_cols else None, "entity_col": a.entity_col,
+            "time_col": a.time_col, "query_col": a.query_col, "series_col": a.series_col}
+
+
+def _print_configured(out: dict, root: Path) -> None:
+    from supermodel import scaffold
+    for sec, (val, reason) in (out.get("suggestions") or {}).items():
+        print(f"  suggested {sec}: {json.dumps(val)}\n    why: {reason}")
+    print(scaffold.INSTALL_STEPS.format(root=root.resolve()))
+
+
 def cmd_init(a):
     from supermodel import scaffold
-    answers = json.loads(Path(a.answers).read_text()) if a.answers else {}
+    answers = json.loads(Path(a.answers).read_text()) if a.answers else None
     brief = Path(a.brief).read_text() if a.brief else None
+    root = Path(a.root or os.getcwd())
+    opts = {k: v for k, v in _kind_opts(a).items() if v is not None}
     try:
-        out = scaffold.init_project(Path(a.root or os.getcwd()), source=a.data, task_type=a.task, target=a.target,
-                                    id_cols=a.id_cols.split(",") if a.id_cols else None, entity_col=a.entity_col,
-                                    time_col=a.time_col, query_col=a.query_col, series_col=a.series_col,
-                                    brief=brief, answers=answers, project_id=a.project_id)
-    except scaffold.AlreadyInitialized as exc:
+        out = scaffold.init_project(root, kind=a.kind, brief=brief, answers=answers, project_id=a.project_id, **opts)
+    except (scaffold.AlreadyInitialized, scaffold.ConfigureRefused, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    if a.kind is None and not opts:
+        print(f"Created blank Supermodel project {out['project_id']} (kind not set).\n"
+              "Describe what you want to build and Claude will run /setup.\n"
+              f"The modeler can install the guards now: sudo supermodel install --project \"{root.resolve()}\"")
+        return 0
     print(f"Scaffolded Supermodel project {out['project_id']}.")
-    for sec, (val, reason) in out["suggestions"].items():
-        print(f"  suggested {sec}: {json.dumps(val)}\n    why: {reason}")
-    print(scaffold.INSTALL_STEPS.format(root=Path(a.root or os.getcwd()).resolve()))
+    _print_configured(out, root)
+    return 0
+
+
+def cmd_configure(a):
+    from supermodel import scaffold
+    answers = json.loads(Path(a.answers).read_text()) if a.answers else None
+    brief = Path(a.brief).read_text() if a.brief else None
+    root = _root(a)
+    opts = {k: v for k, v in _kind_opts(a).items() if v is not None}
+    try:
+        out = scaffold.configure(root, a.kind, brief=brief, answers=answers, force=a.force, **opts)
+    except (scaffold.ConfigureRefused, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(f"Configured kind {a.kind}.")
+    _print_configured(out, root)
     return 0
 
 
@@ -142,24 +174,35 @@ def cmd_selftest(a):
     return subprocess.call([sys.executable, "-m", "pytest", str(tests), "-q", *a.pytest_args])
 
 
-def build_parser():
-    ap = argparse.ArgumentParser(prog="supermodel")
-    ap.add_argument("--root", help="project root (default: search upward from cwd)")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    p = sub.add_parser("init", help="scaffold a project (run by /init-project after the intake interview)")
-    p.add_argument("--data", required=True)
-    p.add_argument("--task", required=True, choices=["classification", "regression", "ranking", "forecasting", "custom"])
-    p.add_argument("--target", required=True)
+def _add_kind_flags(p) -> None:
+    p.add_argument("--data")
+    p.add_argument("--task", choices=["classification", "regression", "ranking", "forecasting", "custom"])
+    p.add_argument("--target")
     p.add_argument("--id-cols")
     p.add_argument("--entity-col")
     p.add_argument("--time-col")
     p.add_argument("--query-col")
     p.add_argument("--series-col")
-    p.add_argument("--brief", help="confirmed brief markdown to write to memory/brief.md")
-    p.add_argument("--answers", help="JSON file of intake answers")
+    p.add_argument("--brief", help="brief markdown to write to memory/brief.md")
+    p.add_argument("--answers", help="JSON file of context answers")
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(prog="supermodel")
+    ap.add_argument("--root", help="project root (default: search upward from cwd)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("init", help="create a blank project (kind flags also configure it in one step)")
+    _add_kind_flags(p)
+    p.add_argument("--kind", choices=["supervised", "custom"])
     p.add_argument("--project-id")
     p.set_defaults(fn=cmd_init)
+
+    p = sub.add_parser("configure", help="set the project's kind and config (run by /setup; repeatable until freeze)")
+    p.add_argument("--kind", required=True, choices=["supervised", "custom"])
+    p.add_argument("--force", action="store_true", help="switch kind even if overlay files were edited or the ledger has rows")
+    _add_kind_flags(p)
+    p.set_defaults(fn=cmd_configure)
 
     p = sub.add_parser("profile", help="schema-only profile of a data file")
     p.add_argument("path")

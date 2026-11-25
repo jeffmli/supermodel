@@ -6,18 +6,8 @@ from pathlib import Path
 
 import yaml
 
-BASELINES = {
-    "classification": {"steps": [{"name": "ordinal_encode"}, {"name": "impute_median"}, {"name": "standard_scale"}],
-                       "estimator": {"name": "logistic", "params": {"C": 1.0}}},
-    "regression": {"steps": [{"name": "ordinal_encode"}, {"name": "impute_median"}, {"name": "standard_scale"}],
-                   "estimator": {"name": "linear", "params": {"alpha": 1.0}}},
-    "ranking": {"steps": [{"name": "ordinal_encode"}, {"name": "impute_median"}, {"name": "standard_scale"}],
-                "estimator": {"name": "linear", "params": {"alpha": 1.0}}},
-    "forecasting": {"steps": [],
-                    "estimator": {"name": "naive_forecast", "params": {"series_col": None, "order_col": None, "window": 28}}},
-    "custom": {"steps": [{"name": "ordinal_encode"}, {"name": "impute_median"}],
-               "estimator": {"name": "mean"}},
-}
+# The supervised baselines, importable from here for existing callers.
+from supermodel.kinds.supervised.kind import baseline_config  # noqa: F401
 
 
 def slugify(text: str, max_len: int = 40) -> str:
@@ -48,16 +38,11 @@ def find(root: Path, exp_id: str) -> Path:
     return hits[0]
 
 
-def baseline_config(task_type: str) -> dict:
-    import copy
-    return copy.deepcopy(BASELINES[task_type])
-
-
 def create(root: Path, hypothesis: str, *, parent: str | None = None, config: dict | None = None,
            config_path: Path | None = None, changes: dict | None = None, expected_effect: str = "",
            slug: str | None = None) -> Path:
     """Create E###-<slug>/ with hypothesis.md and a config.yaml copied from the parent
-    (or the task's baseline when there is no parent)."""
+    (or the kind's baseline when there is no parent)."""
     root = Path(root)
     from supermodel import config as C
     cfg = C.parse(C.read_text(root))
@@ -69,7 +54,8 @@ def create(root: Path, hypothesis: str, *, parent: str | None = None, config: di
     elif parent:
         exp_cfg = yaml.safe_load((find(root, parent) / "config.yaml").read_text())
     else:
-        exp_cfg = {"model_class": "tabular", **baseline_config(cfg["task"]["type"]), "seed": 42}
+        from supermodel import kinds
+        exp_cfg = kinds.for_config(cfg).baseline_experiment(cfg)
     exp_cfg = dict(exp_cfg)
     for k in ("simplification", "timeout_s"):
         if config is None:

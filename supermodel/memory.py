@@ -37,14 +37,13 @@ def best_row(rows: list[dict], version) -> dict | None:
     return None
 
 
-def _exp_desc(root: Path, exp_id: str) -> str:
+def _exp_desc(root: Path, exp_id: str, cfg: dict) -> str:
+    from supermodel import kinds
     from supermodel.experiments import find
     try:
         import yaml
         d = find(root, exp_id)
-        c = yaml.safe_load((d / "config.yaml").read_text())
-        steps = "+".join(s["name"] for s in c.get("steps") or [])
-        return c["estimator"]["name"] + (f" + {steps}" if steps else "")
+        return kinds.for_config(cfg).experiment_desc(yaml.safe_load((d / "config.yaml").read_text()))
     except Exception:  # noqa: BLE001
         return "?"
 
@@ -62,32 +61,26 @@ def facts(root: Path) -> dict:
             "champion": ch, "baseline": baseline}
 
 
-def _split_desc(cfg: dict) -> str:
-    s = cfg.get("split") or {}
-    pol = s.get("policy", "?")
-    extra = f" by {s['group_col']}" if s.get("group_col") else (f" on {s['time_col']}" if s.get("time_col") else "")
-    n = f"{s['n_folds']}-fold " if s.get("n_folds") else ""
-    return f"{n}{pol.replace('_', ' ')}{extra} CV"
-
-
 def render_facts(root: Path) -> str:
+    from supermodel import kinds
     f = facts(root)
     cfg, m = f["cfg"], f["manifest"]
-    task = cfg["task"]
-    met = cfg.get("metric") or {}
     lines = [f"# State (updated {today()})"]
-    frozen = f"eval v{m['eval_version']} frozen {m['frozen_at'][:10]}" if m else "eval not frozen yet"
-    lines.append(f"Task: {task['type']}, target {task['target']}; {frozen}")
-    if met:
-        lines.append(f"Primary metric: {met.get('primary')} ({met.get('direction')} better), {_split_desc(cfg)}")
+    if C.kind_name(cfg) == "unset":
+        lines.append("Kind: not set — describe what you want to build and Claude will run /setup")
+    else:
+        frozen = f"eval v{m['eval_version']} frozen {m['frozen_at'][:10]}" if m else "eval not frozen yet"
+        lines += kinds.for_config(cfg).describe(cfg, frozen)
     b = f["best"]
-    lines.append(f"Best: {b['id']} — {b['metric']} ± {b['metric_sd']} ({_exp_desc(root, b['id'])})" if b else "Best: none yet")
+    lines.append(f"Best: {b['id']} — {b['metric']} ± {b['metric_sd']} ({_exp_desc(root, b['id'], cfg)})"
+                 if b else "Best: none yet")
     ch = f["champion"]
     if ch:
         cm = ch["cv_metric"]
+        sd = "n/a" if cm.get("sd") is None else f"{cm['sd']:.4f}"
         promo = "promoted" if ch.get("promoted") else ("holdout failed" if ch.get("holdout_result") else "not yet promoted")
         stale = ", STALE (older eval version)" if ch.get("stale") else ""
-        lines.append(f"Champion: {ch['experiment'].split('-')[0]} — {cm['mean']:.4f} ± {cm['sd']:.4f}, "
+        lines.append(f"Champion: {ch['experiment'].split('-')[0]} — {cm['mean']:.4f} ± {sd}, "
                      f"crowned {ch['crowned_at'][:10]}, {promo}{stale}")
     else:
         lines.append("Champion: none")

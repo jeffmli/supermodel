@@ -123,7 +123,7 @@ def paired_vs_best(per_unit: list[float] | None, best: dict | None, direction: s
         return None
     try:
         prev = json.loads((find_experiment(best["id"], ROOT) / "results.json").read_text())
-        prim = prev["metric"]["primary"]
+        prim = (prev.get("metric") or {})["primary"]
         ref = prim["per_unit"] if "per_unit" in prim else prim["per_fold"]  # older results.json
     except Exception:  # noqa: BLE001
         return None
