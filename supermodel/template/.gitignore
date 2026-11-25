@@ -9,3 +9,6 @@ __marimo__/
 eda/*.html
 .venv/
 eval/cases/holdout/
+.sandbox-anchor/
+sandbox.env
+.claude/settings.local.json
