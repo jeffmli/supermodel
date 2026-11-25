@@ -20,7 +20,7 @@ Freeze refuses while any `# suggested:` marker or `SUPERMODEL_TODO` remains, so 
 
 ## Kinds
 - **supervised**: tabular ML. Frozen hashed splits, sealed holdout, model classes (steps + estimator) in `modeling/`.
-- **custom**: any method scored by `eval/evaluate.py` (uses `eval/helpers.py` `check()` and `result()`), frozen and pinned at freeze. Methods are registered `Method` classes in `modeling/methods/`. Dev cases in `eval/cases/dev/`; optional holdout cases in `eval/cases/holdout/` are encrypted at freeze. A failed check is a crash row. Never put case data in check `detail` strings; they are persisted. The Bash guard blocks any command that mentions "holdout".
+- **custom**: any method scored by `eval/evaluate.py` (uses `eval/helpers.py` `check()` and `result()`), frozen and pinned at freeze. Methods are registered `Method` classes in `modeling/methods/`. Cases live in `eval/cases/<split>/inputs/` (all a method ever sees) and `eval/cases/<split>/answers/` (evaluator only); dev in `eval/cases/dev/`, optional holdout in `eval/cases/holdout/`, encrypted at freeze. Promote runs only the crowned code: re-crown after changing methods. A failed check is a crash row. Never put case data in check `detail` strings; they are persisted. The Bash guard blocks any command that mentions "holdout".
 
 ## Inside a project
 The project's own `CLAUDE.md` holds the rules and the routing table; per-folder `CLAUDE.md` files hold folder contracts; `.claude/commands/` holds `/setup`, `/brief`, `/eda`, `/new-experiment`, `/status`, `/wrap-up`. Key rules:

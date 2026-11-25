@@ -16,7 +16,8 @@ Configure the project from it. Do not interview the modeler. Infer, configure, t
 4. Every guessed pinned value in supermodel.yaml must carry `# suggested: <reason>` (configure adds the marker; make sure the reason is specific). The modeler owns split, holdout, metric and evaluation: you suggest, they accept or edit and delete each marker.
 5. For `custom`, draft `eval/evaluate.py` from the context:
    - Use `eval/helpers.py`: `check(name, passed, detail)` and `result(primary, value, std=..., per_unit=..., secondary=..., checks=[...])`. The primary name must match `--primary`.
-   - Put dev cases in `eval/cases/dev/`. Optional sealed holdout cases go in `eval/cases/holdout/`; freeze encrypts them and deletes the plaintext. Write them only if the context justifies a holdout (for example, the most recent period).
+   - Write each case as two files with the same name: what the method may see in `eval/cases/<split>/inputs/` and what only the evaluator may see (the realised answer) in `eval/cases/<split>/answers/`. Dev cases go in `eval/cases/dev/`. Optional sealed holdout cases go in `eval/cases/holdout/inputs/` and `answers/`; freeze encrypts the whole folder and deletes the plaintext. Write them only if the context justifies a holdout (for example, the most recent period).
+   - The evaluator gets the split folder (`cases`) and reads both subfolders. Check `detail` strings are persisted: describe the failure ("3 cases off the goal"), never case data.
    - A failed check makes the run a crash row; on the holdout, a failed check is a counted failed read.
    - NEVER put case data in a check `detail` string. Details are persisted to `champion.json` and `memory/decisions.md`. Use names and counts only.
    - Leave `SUPERMODEL_TODO` on every part you are unsure about. Freeze refuses while any remains.

@@ -125,8 +125,9 @@ class ProportionalSplit(Method):
     def run(self, inputs: Path, out_dir: Path, params: dict, seed: int) -> None: ...
 ```
 
-- `inputs` is the frozen dev-cases directory (`eval/cases/dev/`) when one exists, otherwise `data.source`.
-- The method writes files to `out_dir` and must not read `eval/` beyond `inputs`. The existing guards and import direction already enforce most of this. The rule is stated in `modeling/CLAUDE.md`.
+- **Case layout (amended at final review, ruling R9).** Each split is a folder with two subfolders: `eval/cases/<split>/inputs/` holds what a method may see, and `eval/cases/<split>/answers/` holds what only the evaluator sees, one file per case in each, with the same name. Dev and holdout use the same layout.
+- `inputs` is `eval/cases/dev/inputs/` when it exists, otherwise `data.source`. A method never receives `answers/`.
+- The method writes files to `out_dir` and must not read `eval/` beyond `inputs`. A run that writes anywhere outside its experiment folder and `modeling/` is a crash row, never a score. The existing guards and import direction already enforce most of this. The rule is stated in `modeling/CLAUDE.md`.
 - Experiment `config.yaml` is `{method: {name, params}, seed, hypothesis, parent}`. It contains no Python, as today.
 
 **Evaluator** (`eval/evaluate.py`, written with the modeler before freeze, then frozen):
@@ -135,8 +136,11 @@ class ProportionalSplit(Method):
 def evaluate(out_dir: Path, split: str = "dev", cases: Path | None = None) -> dict: ...  # returns the normalized result
 ```
 
+- `cases` is the split's folder (`eval/cases/<split>/`, holding `inputs/` and `answers/`). For dev without cases, it falls back to `data.source`.
+- Check `detail` strings are persisted to the ledger, `champion.json` and `memory/decisions.md`, so they describe a failure and never carry case data.
 - The template ships a commented skeleton plus a `checks` helper. `/init-project` drafts it from the modeler's context, and the modeler confirms it before freeze, just as split, holdout and metric are confirmed today.
-- **Optional holdout cases.** If the modeler supplies them, `supermodel freeze` encrypts `eval/cases/holdout/` with the passphrase, exactly like today's holdout. `promote` runs the champion's method on them and scores with `split="holdout"`. With no holdout cases, `promote` reports that it's unavailable for this project, and crowning still works.
+- **Optional holdout cases.** If the modeler supplies them, `supermodel freeze` encrypts the whole `eval/cases/holdout/` folder (`inputs/` and `answers/`) with the passphrase, exactly like today's holdout. Freeze refuses a holdout folder whose `inputs/` is empty (and a dev folder that has files but an empty `inputs/`). `promote` decrypts in memory, unpacks only `inputs/` for the champion's method (run in a subprocess, outside the project), and unpacks the answers into a fresh folder only after the method has exited, then scores with `split="holdout"`. The answers never sit on disk while agent code runs, as supervised keeps the holdout target in the parent process. With no holdout cases, `promote` reports that it's unavailable for this project, and crowning still works.
+- **Promote scores the crowned code (ruling R10).** Promote refuses, before asking for the passphrase, unless `modeling/` matches the champion's commit (`git diff --quiet <commit> -- modeling/` and no untracked files there). After changing methods, the modeler re-runs and re-crowns.
 
 **Champion for custom.** `crown` copies the experiment's config, commit, result and outputs into `champion/`. There's no refit step, since that concept is supervised-only and lives in the supervised pack's crown hook.
 
@@ -199,7 +203,7 @@ Claude asks a question only when it can't produce any runnable configuration, an
 
 The trust guarantee doesn't depend on any interview. It depends on freeze refusing while any `# suggested:` marker or `SUPERMODEL_TODO` remains.
 
-For the revenue engine: `supermodel init`, then "here's last year's revenue by segment in data/rev.parquet; I want to break a quarterly goal into segment targets." Claude configures `kind: custom` with a suggested `goal_error` (backtest error, lower is better), a `sums_to_goal` check, and the most recent quarter as holdout cases.
+For the revenue engine: `supermodel init`, then "here's last year's revenue by segment in data/rev.parquet; I want to break a quarterly goal into segment targets." Claude configures `kind: custom` with a suggested `goal_error` (backtest error, lower is better), a `sums_to_goal` check, and the most recent quarter as holdout cases: each case's goal and segment history in `eval/cases/holdout/inputs/case_###.json`, and the realised split in `eval/cases/holdout/answers/case_###.json`.
 
 ### 7. Testing
 

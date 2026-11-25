@@ -6,7 +6,7 @@ Route requests with the routing table below. Don't ask the user which folder or 
 The unit of work is a Method in modeling/methods/. Run it only via runner/run.py.
 experiments/ holds config and results only (method name, params, seed). Never write Python there.
 Never compute scores yourself; runner/run.py scores with the frozen eval/evaluate.py.
-A method reads only its `inputs` and writes only to its out_dir. It never reads eval/ beyond inputs.
+A method reads only its `inputs` (eval/cases/dev/inputs, or data.source) and writes only to its out_dir. It never reads answers/ or anything else in eval/; a run that writes outside its experiment folder and modeling/ is a crash.
 Freeze, pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
 A result within the primary's std is inconclusive, not an improvement. Say so plainly.
 End sessions with /wrap-up.
@@ -23,5 +23,5 @@ End sessions with /wrap-up.
 | "Lock in the evaluator" | `supermodel check`; if complete, tell the modeler to run `supermodel freeze` then `sudo supermodel pin --reason "initial freeze"` |
 | "How are we doing?", "what's best?" | `/status` (no new runs) |
 | "Make E014 the champion" | Summarize the case, then tell the modeler: `supermodel crown E014 --reason "..."` |
-| "Is this good enough to ship?" | Tell the modeler: `supermodel promote` (needs holdout cases; reports unavailable without them) |
+| "Is this good enough to ship?" | Tell the modeler: `supermodel promote` (needs holdout cases; reports unavailable without them; refused if modeling/ changed since the crown, so re-crown first) |
 | "Let's stop here" | `/wrap-up` |
