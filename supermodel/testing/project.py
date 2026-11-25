@@ -174,6 +174,11 @@ class Project:
         return self.tty(["freeze"], [("Type 'freeze'", "freeze"), ("Holdout passphrase", passphrase),
                                      ("Repeat passphrase", passphrase)])
 
+    def freeze_custom(self, passphrase: str = PASSPHRASE):
+        """Freeze a custom project: confirm, then the passphrase only when there are holdout cases
+        to seal (tty returns early if the command exits before a prompt)."""
+        return self.freeze(passphrase)
+
     def pin(self, reason="initial freeze"):
         return self.cli("pin", "--reason", reason)
 

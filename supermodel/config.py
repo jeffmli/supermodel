@@ -18,6 +18,8 @@ TASK_TYPES = ("classification", "regression", "ranking", "forecasting", "custom"
 SPLIT_POLICIES = ("random", "stratified", "group", "stratified_group", "time", "predefined")
 HOLDOUT_METHODS = ("group", "stratified", "stratified_group", "random", "last_window")
 PINNED_SECTIONS = ("task", "split", "holdout", "metric", "keep_rule", "promote")
+# Pinned for every kind; each kind adds its own `pinned_sections`.
+CORE_PINNED_SECTIONS = ("kind", "keep_rule", "promote")
 TOP_LEVEL = ("project", "kind", "evaluation", "task", "data", "split", "holdout", "metric", "keep_rule", "promote", "run")
 SUGGESTED_MARKER = "# suggested:"
 

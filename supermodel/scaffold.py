@@ -218,6 +218,7 @@ def configure(root: Path, kind: str, *, brief: str | None = None, answers: dict 
     return result
 
 
+_CUSTOM_OPTS = ("primary", "direction")
 _SUPERVISED_OPTS = ("source", "task_type", "target", "id_cols", "entity_col", "time_col", "query_col", "series_col")
 
 
@@ -229,8 +230,11 @@ def init_project(root: Path, *, kind: str | None = None, project_id: str | None 
     if (root / "supermodel.yaml").exists():
         raise AlreadyInitialized("This folder already has a Supermodel project. Use /brief to update the brief.")
     opts = {k: v for k, v in opts.items() if v is not None}
-    if kind is None and any(k in opts for k in _SUPERVISED_OPTS):
-        kind = "supervised"
+    if kind is None:  # infer from the flags; --data alone means supervised, as before kinds existed
+        if any(k in opts for k in _CUSTOM_OPTS) and not any(k in opts for k in _SUPERVISED_OPTS[1:]):
+            kind = "custom"
+        elif any(k in opts for k in _SUPERVISED_OPTS):
+            kind = "supervised"
     if kind is not None:
         kinds.get(kind).check_options(root, opts)  # fail before writing anything
     out = init_blank(root, project_id=project_id, git_init=git_init, brief=None if kind else brief)

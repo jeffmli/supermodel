@@ -21,7 +21,7 @@ WRITE_VERBS = {"cp", "mv", "rm", "chmod", "chown", "chgrp", "touch", "truncate",
 INPLACE = re.compile(r"\b(sed|perl|ruby)\s+(-\w*\s+)*-\w*i")
 MODELER_ONLY = re.compile(r"\bsupermodel\s+(freeze|pin|crown|promote|unfreeze|install)\b")
 ENV_OVERRIDE = re.compile(r"\bSUPERMODEL_[A-Z_]+\s*=")
-HOLDOUT = re.compile(r"holdout\.(X|y)\.age|holdout\.\*|holdout\.[\[{?]")
+HOLDOUT = re.compile(r"holdout\.(X|y)\.age|holdout\.tar\.age|cases/holdout|holdout\.\*|holdout\.[\[{?]")
 SEGMENT_SPLIT = re.compile(r"\s*(?:;|&&|\|\||\||\n)\s*")
 
 

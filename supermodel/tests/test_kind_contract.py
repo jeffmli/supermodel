@@ -13,7 +13,7 @@ HOOKS = ["validate", "scaffold", "freeze", "unfreeze", "crown", "model_card", "p
          "baseline_experiment", "experiment_desc", "describe", "primary_name", "direction"]
 
 
-@pytest.mark.parametrize("name", ["supervised"])
+@pytest.mark.parametrize("name", ["supervised", "custom"])
 def test_kind_implements_every_hook(name):
     k = kinds.get(name)
     for h in HOOKS:

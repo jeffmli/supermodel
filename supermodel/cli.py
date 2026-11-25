@@ -24,10 +24,12 @@ def _root(args) -> Path:
 
 
 def _kind_opts(a) -> dict:
-    """Supervised kind flags -> configure options (None when not given)."""
+    """Kind flags -> configure options (None when not given). Supervised: --data/--task/--target/...;
+    custom: --primary/--direction and an optional --data."""
     return {"source": a.data, "task_type": a.task, "target": a.target,
             "id_cols": a.id_cols.split(",") if a.id_cols else None, "entity_col": a.entity_col,
-            "time_col": a.time_col, "query_col": a.query_col, "series_col": a.series_col}
+            "time_col": a.time_col, "query_col": a.query_col, "series_col": a.series_col,
+            "primary": a.primary, "direction": a.direction}
 
 
 def _print_configured(out: dict, root: Path) -> None:
@@ -183,6 +185,8 @@ def _add_kind_flags(p) -> None:
     p.add_argument("--time-col")
     p.add_argument("--query-col")
     p.add_argument("--series-col")
+    p.add_argument("--primary", help="custom: the score name eval/evaluate.py reports as primary")
+    p.add_argument("--direction", choices=["higher", "lower"], help="custom: which way the primary score improves")
     p.add_argument("--brief", help="brief markdown to write to memory/brief.md")
     p.add_argument("--answers", help="JSON file of context answers")
 

@@ -175,13 +175,54 @@ def write_notebook(path: Path, question: str, title: str = "EDA") -> Path:
     return path
 
 
+# Kind-neutral notebook (custom kind): no target, no folds, no leakage helpers.
+GENERIC_CELLS = [
+    ("markdown", "# {title}\n\nQuestion: {question}\n\nMethods see only the dev cases (eval/cases/dev) or data.source. "
+                 "Never look for the holdout cases."),
+    ("code", "from pathlib import Path\nimport yaml\n"
+             "root = Path('..').resolve()\n"
+             "cfg = yaml.safe_load((root / 'supermodel.yaml').read_text())\n"
+             "dev = root / 'eval' / 'cases' / 'dev'\n"
+             "cases = sorted(p.name for p in dev.iterdir() if not p.name.startswith('.')) if dev.is_dir() else []\n"
+             "print(f'{{len(cases)}} dev cases in eval/cases/dev:', cases[:20])\n"
+             "src = (cfg.get('data') or {{}}).get('source')\n"
+             "data = None\n"
+             "if src:\n"
+             "    p = Path(src) if Path(src).is_absolute() else root / src\n"
+             "    if p.is_file():\n"
+             "        from supermodel.profile import read_source\n"
+             "        data = read_source(p)\n"
+             "        print(data.head())\n"
+             "    elif p.is_dir():\n"
+             "        print('data.source files:', sorted(x.name for x in p.iterdir())[:20])\n"
+             "    else:\n"
+             "        print(f'data.source {{src}} not found')"),
+]
+
+
+def write_generic_notebook(path: Path, question: str, title: str = "EDA") -> Path:
+    """A kind-neutral EDA notebook: the question, then a cell listing the dev cases and
+    loading data.source when the config sets one."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    nb = nbformat.v4.new_notebook()
+    for kind, src in GENERIC_CELLS:
+        src = src.format(title=title, question=question)
+        nb.cells.append(nbformat.v4.new_markdown_cell(src) if kind == "markdown" else nbformat.v4.new_code_cell(src))
+    nb.metadata["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
+    nb.metadata["supermodel"] = {"generic": True}
+    nbformat.write(nb, str(path))
+    return path
+
+
 def new_eda(root: Path, question: str) -> Path:
     """/eda: copy the template to eda/YYYY-MM-DD-<slug>.ipynb with the question in the first cell."""
     from supermodel.experiments import slugify
     from supermodel.util import today
     root = Path(root)
     nb = nbformat.read(str(root / "eda" / "_template.ipynb"), as_version=4)
-    nb.cells[0].source = CELLS[0][1].format(title=question, question=question)
+    first = GENERIC_CELLS[0][1] if (nb.metadata.get("supermodel") or {}).get("generic") else CELLS[0][1]
+    nb.cells[0].source = first.format(title=question, question=question)
     out = root / "eda" / f"{today()}-{slugify(question)}.ipynb"
     nbformat.write(nb, str(out))
     return out
