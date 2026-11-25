@@ -67,6 +67,19 @@ def e2e(tmp_path_factory):
     _chmod_writable(base)
 
 
+@pytest.fixture(scope="session")
+def custom_e2e(tmp_path_factory):
+    from supermodel.testing.custom_project import custom_flow
+    base = tmp_path_factory.mktemp("custom_e2e")
+
+    def go(name):
+        return name, custom_flow(base, name, with_holdout=(name == "with_holdout"))
+    with ThreadPoolExecutor(2) as ex:
+        projects = dict(ex.map(go, ["with_holdout", "no_holdout"]))
+    yield projects
+    _chmod_writable(base)
+
+
 def pytest_sessionfinish(session, exitstatus):
     # eval/ folders are made read-only by pin; let pytest clean up its temp dirs.
     base = Path(os.environ.get("PYTEST_DEBUG_TEMPROOT", "/nonexistent"))
