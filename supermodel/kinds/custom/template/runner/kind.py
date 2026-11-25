@@ -41,11 +41,10 @@ def _default_inputs(root: Path) -> Path | None:
     dev = root / "eval" / "cases" / "dev"
     if dev.exists():
         return dev
-    try:
-        from supermodel import config as C
-        src = (C.load(root, complete=False).get("data") or {}).get("source")
-    except Exception:  # noqa: BLE001
+    if not (root / "supermodel.yaml").is_file():
         return None
+    from supermodel import config as C
+    src = (C.load(root, complete=False).get("data") or {}).get("source")  # a broken config propagates
     if not src:
         return None
     p = Path(src)
@@ -78,7 +77,7 @@ def _finite(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
-def normalize(raw: dict, cfg: dict, manifest: dict) -> dict:
+def normalize(raw: dict, cfg: dict, manifest: dict, split: str = "dev") -> dict:
     """Validate the evaluator's raw result and add eval_version, split and direction."""
     if not isinstance(raw, dict):
         raise ResultError("evaluate() must return a dict")
@@ -119,7 +118,7 @@ def normalize(raw: dict, cfg: dict, manifest: dict) -> dict:
         norm_checks.append({"name": c["name"], "passed": c["passed"], "detail": str(c.get("detail", ""))})
     return {
         "eval_version": manifest["eval_version"],
-        "split": raw.get("split", "dev"),
+        "split": split,
         "primary": {"name": want, "value": prim["value"], "std": std, "per_unit": pu},
         "direction": cfg["evaluation"]["direction"],
         "secondary": secondary,
@@ -136,9 +135,7 @@ def score(out_dir: Path, split: str = "dev", cases: Path | None = None) -> dict:
     if cases is None:
         cases = _default_inputs(ROOT) if split == "dev" else ROOT / "eval" / "cases" / split
     raw = evaluate(Path(out_dir) / "outputs", split, cases)
-    res = normalize(raw, cfg, manifest)
-    res["split"] = split
-    return res
+    return normalize(raw, cfg, manifest, split)
 
 
 def model_name(exp_cfg: dict) -> str:

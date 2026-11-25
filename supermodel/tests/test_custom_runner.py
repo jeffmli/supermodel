@@ -125,3 +125,18 @@ def test_produce_writes_outputs_and_info(custom_tree, tmp_path):
     assert (out / "outputs" / "x.json").read_text() == "3,5"
     assert json.loads((out / "info.json").read_text())["method"] == "ok"
     assert run_py(custom_tree, "from runner.kind import model_name; print(json.dumps(model_name({'method': {'name': 'ok'}})))") == "ok"
+
+
+def test_produce_surfaces_broken_config(tmp_path):
+    root = tmp_path / "proj"
+    scaffold.copy_template(root, "custom")
+    _write_method(root, "m_never", "@register_method('never')\nclass N(Method):\n"
+                  "    def run(self, i, o, p, s):\n        raise AssertionError('method was called')\n")
+    _exp(root, "E001", "never")
+    (root / "supermodel.yaml").write_text(
+        "project: {id: t}\nkind: custom\nevaluation: {primary: goal_error, direction: sideways}\n")
+    out = tmp_path / "out"
+    p = _produce(root, "E001", out)
+    assert p.returncode == 1
+    err = json.loads((out / "error.json").read_text())["error"]
+    assert "evaluation.direction" in err and "method was called" not in err
