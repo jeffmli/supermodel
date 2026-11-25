@@ -33,7 +33,7 @@ def test_init_writes_full_tree(fresh):
                 "eda/CLAUDE.md", "eda/_template.ipynb", "eda/00-overview.ipynb", "modeling/base.py",
                 "modeling/registry.py", "modeling/steps/preprocess.py", "modeling/estimators/baselines.py",
                 "modeling/estimators/gbm.py", "modeling/model_classes/tabular.py", "modeling/tests/test_contract.py",
-                "runner/train.py", "runner/predict.py", "runner/run.py", "runner/data.py", "runner/ledger.py",
+                "runner/train.py", "runner/predict.py", "runner/run.py", "runner/data.py", "runner/ledger.py", "runner/kind.py",
                 "experiments/CLAUDE.md", "experiments/ledger.tsv", "memory/CLAUDE.md", "memory/brief.md",
                 "memory/state.md", "memory/decisions.md"]:
         assert (root / rel).exists(), rel
@@ -130,7 +130,7 @@ def test_manifest_and_pin_detect_tampering(tmp_path):
         assert integrity.verify(p.root) == []
         pin = json.loads(integrity.pin_path(p.root).read_text())
         assert {"eval/splits/dev.parquet", "eval/manifest.json", "runner/run.py", "runner/ledger.py",
-                "runner/data.py", "champion/champion.json"} <= set(pin["hashes"]["files"])
+                "runner/data.py", "runner/kind.py", "champion/champion.json"} <= set(pin["hashes"]["files"])
         assert set(pin["hashes"]["config_sections"]) == set(C.PINNED_SECTIONS)
         assert len(pin["hashes"]["hooks"]) == 4
         # comments / data / run sections don't break the pin

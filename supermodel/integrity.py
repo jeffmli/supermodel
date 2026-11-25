@@ -3,7 +3,8 @@
 The pin file (root-owned, 0444, outside the repo) holds sha256 hashes of:
   * every file in eval/ (including manifest.json)
   * the canonicalized task/split/holdout/metric/keep_rule/promote sections of supermodel.yaml
-  * runner/run.py, runner/ledger.py, runner/data.py
+  * runner/run.py, runner/ledger.py, and the kind's runner/kind.py and runner/data.py
+    (optional: hashed when present, or when the pin already lists them)
   * champion/champion.json
   * the installed guard hook scripts
 """
@@ -16,7 +17,10 @@ from pathlib import Path
 from supermodel import config as C
 from supermodel import paths
 
-PINNED_RUNNER = ("runner/run.py", "runner/ledger.py", "runner/data.py")
+PINNED_RUNNER = ("runner/run.py", "runner/ledger.py")
+# Hashed when the file exists, or when the pin already lists it (so deleting a pinned
+# file is a mismatch, while a pin from before the file existed still verifies).
+OPTIONAL_PINNED = ("runner/kind.py", "runner/data.py")
 IGNORED_PARTS = {"__pycache__", ".DS_Store"}
 
 
@@ -52,14 +56,23 @@ def hook_files() -> list[Path]:
     return sorted(d.glob("*.py")) if d.exists() else []
 
 
-def compute_hashes(root: Path) -> dict:
+def compute_hashes(root: Path, pinned: dict | None = None) -> dict:
+    """Current hashes. `pinned` (the pin's hashes, from verify) decides which optional
+    runner files are included even when absent; without it, only those that exist."""
     root = Path(root)
+    pinned_files = (pinned or {}).get("files", {})
     h: dict = {"files": {}, "config_sections": {}, "hooks": {}}
     for p in eval_files(root):
         h["files"][str(p.relative_to(root))] = sha256_file(p)
     for rel in PINNED_RUNNER:
         p = root / rel
         h["files"][rel] = sha256_file(p) if p.exists() else "absent"
+    for rel in OPTIONAL_PINNED:
+        p = root / rel
+        if p.exists():
+            h["files"][rel] = sha256_file(p)
+        elif rel in pinned_files:
+            h["files"][rel] = "absent"
     champ = root / "champion" / "champion.json"
     h["files"]["champion/champion.json"] = sha256_file(champ) if champ.exists() else "absent"
     h["config_sections"] = C.section_hashes(C.parse(C.read_text(root)))
@@ -109,9 +122,9 @@ def verify(root: Path) -> list[str]:
         return problems + [str(exc)]
     if not pp.exists():
         return problems + [f"not pinned: {pp} does not exist (run `sudo supermodel pin --reason ...`)"]
-    pinned = json.loads(pp.read_text())
+    pinned = json.loads(pp.read_text()).get("hashes", {})
     try:
-        current = compute_hashes(root)
+        current = compute_hashes(root, pinned)
     except C.ConfigError as exc:
         return problems + [str(exc)]
-    return problems + diff_hashes(pinned.get("hashes", {}), current)
+    return problems + diff_hashes(pinned, current)

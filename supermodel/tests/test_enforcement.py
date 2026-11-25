@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from supermodel import paths
+from supermodel import integrity, paths
 from supermodel.testing.project import Project
 
 
@@ -47,6 +47,14 @@ def tool(p, name, file_path, **extra):
 
 def verify(proj):
     return proj.cli("verify")
+
+
+def write_pin(root, pin: dict):
+    """Rewrite a pin file (0444) in place, as a legacy pin would look."""
+    pp = integrity.pin_path(root)
+    pp.chmod(0o644)
+    pp.write_text(json.dumps(pin, indent=2))
+    pp.chmod(0o444)
 
 
 # ------------------------------------------------------------------ detection by the pin
@@ -86,6 +94,30 @@ def test_edited_runner_is_detected(tampered):
     f = tampered.root / "runner" / "ledger.py"
     f.write_text(f.read_text().replace("k * max", "0 * max"))
     assert "runner/ledger.py" in verify(tampered).stdout
+
+
+def test_legacy_pin_without_kind_file_verifies(tampered, monkeypatch):
+    """A project pinned before runner/kind.py existed still verifies."""
+    for k, v in tampered.env.items():
+        if k.startswith("SUPERMODEL_"):
+            monkeypatch.setenv(k, v)
+    root = tampered.root
+    original = integrity.pin_path(root).read_text()  # the copy shares the real project's pin
+    pin = json.loads(original)
+    kind_file = root / "runner" / "kind.py"
+    kind_file.chmod(0o644)
+    kind_file.unlink()
+    pin["hashes"]["files"].pop("runner/kind.py")
+    write_pin(root, pin)
+    try:
+        assert integrity.verify(root) == []
+    finally:
+        write_pin(root, json.loads(original))
+
+
+def test_deleted_pinned_kind_file_is_detected(tampered):
+    (tampered.root / "runner" / "kind.py").unlink()
+    assert "runner/kind.py" in verify(tampered).stdout
 
 
 def test_edited_champion_is_detected(tampered):
