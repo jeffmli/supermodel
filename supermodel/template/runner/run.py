@@ -16,9 +16,8 @@ import sys
 
 # The project root and runner/ are agent-writable and not fully pinned (a root-level numpy.py,
 # say), so this process never imports from them first. Python put runner/ (the script dir)
-# at sys.path[0]; drop it and the root before importing anything else. The root goes back
-# LAST below, so `runner`, `eval` and `modeling` still resolve but installed and standard
-# modules always win.
+# at sys.path[0]; drop it and the root before loading dependencies. Only the
+# project packages are made available below.
 _RUNNER_DIR = os.path.dirname(os.path.realpath(__file__))
 _ROOT_DIR = os.path.dirname(_RUNNER_DIR)
 sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.getcwd()) not in (_RUNNER_DIR, _ROOT_DIR)]
@@ -47,8 +46,9 @@ def fresh_pycache_prefix(label: str = "supermodel-pycache-") -> str:
 sys.pycache_prefix = fresh_pycache_prefix()
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.append(str(ROOT))
+from supermodel.project_imports import project_on_path
+
+project_on_path(ROOT)
 
 import numpy  # noqa: E402,F401 - scoring dependencies are imported before any worker runs
 import yaml  # noqa: E402
@@ -161,6 +161,10 @@ def run_worker(exp_id: str, out_dir: Path, timeout_s: float, log) -> tuple[int |
                                 start_new_session=True)
         try:
             out, _ = proc.communicate(timeout=timeout_s)
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             return proc.returncode, out
         except subprocess.TimeoutExpired:
             try:

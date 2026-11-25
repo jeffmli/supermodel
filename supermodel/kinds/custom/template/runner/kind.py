@@ -23,8 +23,9 @@ import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.append(str(ROOT))  # last: a root-level module never shadows an installed one
+from supermodel.project_imports import project_on_path
+
+project_on_path(ROOT)
 
 
 class ResultError(ValueError):

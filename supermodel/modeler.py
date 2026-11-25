@@ -28,13 +28,7 @@ from supermodel.util import git_commit_paths, log_decision, now_iso, require_ter
 from supermodel.kinds.supervised.kind import champion_iterations, load_holdout, write_frozen  # noqa: E402,F401
 
 
-def project_on_path(root: Path) -> None:
-    """Put the project root LAST on sys.path (and nowhere else, including a '' or cwd entry that
-    resolves to it): `runner`, `eval` and `modeling` still import from the project, but an
-    agent-written root-level module (numpy.py, sklearn.py) never shadows an installed one."""
-    real = os.path.realpath(root)
-    sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.getcwd()) != real]
-    sys.path.append(real)
+from supermodel.project_imports import project_on_path
 
 
 def _import_project(root: Path, module: str):
@@ -283,6 +277,7 @@ def _drop_holdout_outputs(champ_dir: Path) -> None:
 
 def promote(root: Path, args: list[str]) -> int:
     root = Path(root)
+    project_on_path(root)
     if args:
         print("promote takes no experiment ID: it only ever scores the current champion. "
               "To promote a different model, the modeler crowns it first.", file=sys.stderr)

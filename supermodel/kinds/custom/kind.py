@@ -435,7 +435,7 @@ def promote_score(root: Path, champion: dict, manifest: dict, passphrase: str) -
     score in process. Only the method's outputs are kept.
 
     The scorer (runner/kind.py, eval/evaluate.py and what they import) is loaded before the method
-    runs, from source and with the project root last on sys.path; after the method, the pin is
+    runs, from source with imports restricted to project packages; after the method, the pin is
     re-verified, the project must be unchanged, and later imports use a fresh bytecode cache, so
     method code cannot swap or shadow the scorer this process uses. The answers are not on disk
     while the method runs. Failed checks are returned in the result (core counts them as a failed read)."""

@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import signal
 import subprocess
 import sys
 import uuid
@@ -360,23 +361,31 @@ def promote_score(root: Path, champion: dict, manifest: dict, passphrase: str) -
         hold_X, hold_y = load_holdout(root, passphrase)
     except Exception:  # noqa: BLE001
         raise PromoteUnavailable("promote refused: wrong passphrase or corrupt holdout.") from None
-    # The scorer is imported (root last on sys.path) before the champion's code runs, so
+    # The scorer is imported through the restricted project finder before the champion's code runs, so
     # nothing that code writes (a root-level module, an edited eval file) reaches this process.
     ev = _import_project(root, "eval.evaluate")
     before = worktree_changes(root)
     # The child process sees only the holdout features; the target stays in this process.
     meta_cols = [c for c in manifest["meta_columns"] if c in hold_X.columns]
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    r = subprocess.run([sys.executable, "-m", "runner.predict", "--model", "champion/model", "--stdin",
-                        "--meta-cols", ",".join(meta_cols)],
-                       cwd=root, input=_parquet_bytes(hold_X), capture_output=True, env=env)
-    if r.returncode != 0:
-        raise RuntimeError("champion prediction failed:\n" + r.stderr.decode())
+    features = _parquet_bytes(hold_X)
+    with subprocess.Popen([sys.executable, "-m", "runner.predict", "--model", "champion/model", "--stdin",
+                           "--meta-cols", ",".join(meta_cols)], cwd=root, env=env, start_new_session=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+        try:
+            output, error = worker.communicate(features)
+        finally:
+            try:
+                os.killpg(worker.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if worker.returncode != 0:
+            raise RuntimeError("champion prediction failed:\n" + error.decode())
     stray = stray_changes(root, before)
     if stray:
         raise RuntimeError("promote refused, no holdout read counted: the champion's code wrote into the "
                            "project while predicting: " + ", ".join(stray[:10]))
-    preds = pd.read_parquet(io.BytesIO(r.stdout))
+    preds = pd.read_parquet(io.BytesIO(output))
     truth = hold_y.merge(hold_X[["row_id"] + [c for c in meta_cols if c != "row_id"]], on="row_id")
     result = ev.evaluate(preds, split="holdout", y_true=truth, root=root)
     preds.to_parquet(Path(root) / "champion" / "holdout_predictions.parquet", index=False)
