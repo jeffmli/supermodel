@@ -1,0 +1,26 @@
+# Supermodel project (custom)
+Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
+Scoring settings (primary, direction, secondary) are in supermodel.yaml under `evaluation`. Don't ask for them; read them.
+Never write the evaluation section or eval/. Suggest; the modeler decides.
+Route requests with the routing table below. Don't ask the user which folder or command to use.
+The unit of work is a Method in modeling/methods/. Run it only via runner/run.py.
+experiments/ holds config and results only (method name, params, seed). Never write Python there.
+Never compute scores yourself; runner/run.py scores with the frozen eval/evaluate.py.
+A method reads only its `inputs` and writes only to its out_dir. It never reads eval/ beyond inputs.
+Freeze, pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
+A result within the primary's std is inconclusive, not an improvement. Say so plainly.
+End sessions with /wrap-up.
+
+## Routing table
+| You say something like | Claude does |
+|---|---|
+| "Look at X", "what do the cases look like?" | `/eda <question>`: new notebook, dev cases only (eval/cases/dev) |
+| "Try a different allocation rule" | New class in modeling/methods/ with `@register_method("name")` (subclass `Method`), then `/new-experiment` with that `method.name` |
+| "Try the same method with a smaller step" | `/new-experiment` changing only `method.params` |
+| "Run E014 again with seed 7" | `/new-experiment` with E014 as parent, changing only `seed` |
+| "The scoring is wrong", "add a check" | The evaluator is the modeler's and is frozen. Stop and explain; only the modeler runs `supermodel unfreeze` |
+| "Lock in the evaluator" | `supermodel check`; if complete, tell the modeler to run `supermodel freeze` then `sudo supermodel pin --reason "initial freeze"` |
+| "How are we doing?", "what's best?" | `/status` (no new runs) |
+| "Make E014 the champion" | Summarize the case, then tell the modeler: `supermodel crown E014 --reason "..."` |
+| "Is this good enough to ship?" | Tell the modeler: `supermodel promote` (needs holdout cases; reports unavailable without them) |
+| "Let's stop here" | `/wrap-up` |
