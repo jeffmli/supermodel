@@ -65,11 +65,13 @@ def inner_split_spec(cfg: dict, seed: int = 0):
                           stratify=pol in ("stratified", "stratified_group"), gap=s.get("gap"), seed=seed)
 
 
-def prediction_frame(model, X, meta, task_type: str, classes=None) -> pd.DataFrame:
+def prediction_frame(model, X, meta, task_type: str, classes=None, history=None) -> pd.DataFrame:
     """Predictions in the evaluate.py format, indexed by row_id. Rejects output whose
-    index doesn't match the input rows."""
+    index doesn't match the input rows. `history` (actuals before a forecast origin) is
+    passed through only under rolling-origin evaluation."""
+    extra = {} if history is None else {"history": history}
     if task_type == "classification":
-        proba = model.predict_proba(X, meta)
+        proba = model.predict_proba(X, meta, **extra)
         if not proba.index.equals(X.index):
             raise ValueError("prediction index does not match the input row_ids")
         cls = list(model.classes_)
@@ -79,9 +81,25 @@ def prediction_frame(model, X, meta, task_type: str, classes=None) -> pd.DataFra
             out = pd.DataFrame({f"proba__{c}": proba.iloc[:, i].to_numpy(dtype=float) for i, c in enumerate(cls)},
                                index=X.index)
     else:
-        p = model.predict(X, meta)
+        p = model.predict(X, meta, **extra)
         if not p.index.equals(X.index):
             raise ValueError("prediction index does not match the input row_ids")
         out = pd.DataFrame({"pred": pd.Series(p).to_numpy(dtype=float)}, index=X.index)
     out.insert(0, "row_id", X.index.to_numpy())
     return out.reset_index(drop=True)
+
+
+def rolling_predictions(model, frame: pd.DataFrame, blocks, cfg: dict, feature_cols, task_type: str) -> pd.DataFrame:
+    """Predict each rolling-origin block of `frame`, giving the model only the actuals before
+    that block's origin. `blocks` yields (origin, block_mask, history_mask) over frame's rows."""
+    from modeling.base import History
+    parts = []
+    for _, block, hist in blocks:
+        if (block & hist).any():
+            raise ValueError("rolling-origin history overlaps the rows being forecast")
+        Xb, _, mb = split_frame(frame[block], cfg, feature_cols=feature_cols, with_target=False)
+        hX, hy, hm = split_frame(frame[hist], cfg, feature_cols=feature_cols)
+        parts.append(prediction_frame(model, Xb, mb, task_type, history=History(hX, hy, hm)))
+    if not parts:
+        raise ValueError("no rows to forecast")
+    return pd.concat(parts, ignore_index=True)

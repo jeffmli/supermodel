@@ -3,6 +3,11 @@
 Checks: output shape and index alignment, determinism with a fixed seed, save -> load
 gives identical predictions, fit does not mutate its input, no file I/O during fit or
 predict, and early-stopping eval rows come only from training rows.
+
+Model classes pick their case with the `contract_case` class attribute: "tabular" (the
+default: mixed-type columns through ordinal_encode + impute_median and an estimator) or
+"forecasting" (series rows predicted one day at a time with a rolling History, as under
+split.horizon). `contract_config` overrides the experiment config the case builds.
 """
 from __future__ import annotations
 
@@ -31,7 +36,10 @@ def _library_path(arg) -> bool:
     except TypeError:
         return False
     roots = {os.path.realpath(r) for r in (sys.prefix, sys.base_prefix, sys.exec_prefix)}
-    return any(p.startswith(r + os.sep) for r in roots)
+    if any(p.startswith(r + os.sep) for r in roots):
+        return True
+    # Package metadata of editable installs lives beside the source (importlib.metadata entry points).
+    return os.path.basename(os.path.dirname(p)).endswith((".dist-info", ".egg-info"))
 
 
 @contextlib.contextmanager
@@ -76,6 +84,23 @@ def contract_frame(task_type: str, n: int = 240, seed: int = 0, numeric_only: bo
         y = pd.Series(signal + rng.normal(0, 0.1, n), index=X.index)
     meta = pd.DataFrame({"row_id": X.index.to_numpy(), "grp": np.arange(n) // 4,
                          "t": pd.date_range("2024-01-01", periods=n, freq="D")}, index=X.index)
+    return X, y, meta
+
+
+def contract_series_frame(n_series: int = 3, n_days: int = 120, seed: int = 0):
+    """Daily rows for a few series, sorted by date: X has the series id and day of week,
+    meta has row_id, series id and date."""
+    rng = np.random.default_rng(seed)
+    dates = pd.date_range("2024-01-01", periods=n_days, freq="D")
+    rows = pd.DataFrame([(d, f"s{s}") for d in dates for s in range(n_series)], columns=["date", "series_id"])
+    level = rows["series_id"].str[1:].astype(int).to_numpy() * 10.0 + 50
+    weekly = 3 * np.sin(2 * np.pi * rows["date"].dt.day_of_week.to_numpy() / 7)
+    idx = pd.Index(np.arange(5000, 5000 + len(rows)), name="row_id")
+    X = pd.DataFrame({"series_id": rows["series_id"].to_numpy(), "dow": rows["date"].dt.day_of_week.to_numpy()},
+                     index=idx)
+    y = pd.Series(level + weekly + rng.normal(0, 1, len(rows)), index=idx)
+    meta = pd.DataFrame({"row_id": idx.to_numpy(), "series_id": X["series_id"].to_numpy(),
+                         "date": rows["date"].to_numpy()}, index=idx)
     return X, y, meta
 
 
@@ -178,11 +203,16 @@ def check_es_eval_set_spy(registry, name: str, task_type: str) -> None:
 
 
 def check_model_class(registry, name: str) -> None:
-    from modeling.base import ModelClass
+    from modeling.base import ModelClass, accepts_history
     cls = registry.MODEL_CLASSES[name]["obj"]
     assert issubclass(cls, ModelClass)
     for meth in ("fit", "fit_fixed", "predict", "predict_proba", "save", "load"):
         assert callable(getattr(cls, meth))
+    assert accepts_history(cls.predict), "predict must accept history=None (rolling-origin evaluation passes it)"
+    case = getattr(cls, "contract_case", "tabular")
+    if case == "forecasting":
+        return check_forecasting_model_class(registry, name)
+    assert case == "tabular", f"unknown contract_case '{case}' (use 'tabular' or 'forecasting')"
     X, y, meta = contract_frame("regression")
     est_name = "linear" if "linear" in registry.ESTIMATORS else next(iter(registry.ESTIMATORS))
     from modeling.base import InnerSplitSpec
@@ -196,6 +226,62 @@ def check_model_class(registry, name: str) -> None:
     m2 = copy.deepcopy(m)
     m2.fit_fixed(X.iloc[:180], y.iloc[:180], meta.iloc[:180], None)
     _frames_equal(p, m2.predict(X.iloc[180:], meta.iloc[180:]))
+
+
+def _forecast_config(registry, cls) -> dict:
+    cfg = getattr(cls, "contract_config", None)
+    if cfg:
+        return {"seed": 0, **copy.deepcopy(cfg)}
+    if "naive_forecast" in registry.ESTIMATORS:
+        est = {"name": "naive_forecast", "params": {"series_col": "series_id", "window": 7}}
+    else:
+        est = {"name": next(n for n, e in sorted(registry.ESTIMATORS.items())
+                            if not e["task_types"] or "forecasting" in e["task_types"])}
+    return {"steps": [], "estimator": est, "seed": 0}
+
+
+def rolling_forecast(model, X, y, meta, start: int):
+    """Predict each day from position `start` on, given the actuals before that day."""
+    from modeling.base import History
+    days = meta["date"].iloc[start:].unique()
+    parts = []
+    for day in days:
+        block, hist = (meta["date"] == day).to_numpy(), (meta["date"] < day).to_numpy()
+        parts.append(model.predict(X[block], meta[block], history=History(X[hist], y[hist], meta[hist])))
+    return pd.concat(parts)
+
+
+def check_forecasting_model_class(registry, name: str) -> None:
+    """A series model fit on the first days, then forecast one day at a time with a rolling History."""
+    from modeling.base import InnerSplitSpec, ModelClass
+    cls = registry.MODEL_CLASSES[name]["obj"]
+    X, y, meta = contract_series_frame()
+    cut = int(len(X) * 0.75)
+    cfg = {"model_class": name, **_forecast_config(registry, cls)}
+
+    def build():
+        return registry.build(copy.deepcopy(cfg), task_type="forecasting",
+                              inner_split=InnerSplitSpec(policy="time", time_col="date"))
+    m = build()
+    Xtr, ytr, mtr = X.iloc[:cut].copy(), y.iloc[:cut].copy(), meta.iloc[:cut].copy()
+    snapshot = (X.copy(), y.copy(), meta.copy())
+    with no_file_io():
+        m.fit(Xtr, ytr, mtr)
+        p = rolling_forecast(m, X, y, meta, cut)
+    pd.testing.assert_frame_equal(X, snapshot[0], obj="X after fit/predict (must not be mutated)")
+    pd.testing.assert_series_equal(y, snapshot[1], obj="y after fit/predict (history must not be mutated)")
+    pd.testing.assert_frame_equal(meta, snapshot[2], obj="meta after fit/predict (must not be mutated)")
+    assert p.index.equals(X.index[cut:]), "predictions must be indexed by the input row_ids, in order"
+    assert np.isfinite(np.asarray(p, dtype=float)).all(), "forecasts must be finite"
+    m2 = build()
+    m2.fit(Xtr, ytr, mtr)
+    _frames_equal(p, rolling_forecast(m2, X, y, meta, cut))  # determinism
+    with tempfile.TemporaryDirectory() as d:
+        m.save(d)
+        _frames_equal(p, rolling_forecast(ModelClass.load(d), X, y, meta, cut))  # save -> load
+    m3 = copy.deepcopy(m)
+    m3.fit_fixed(Xtr, ytr, mtr, None)
+    _frames_equal(p, rolling_forecast(m3, X, y, meta, cut))
 
 
 def real_estimator_cases(registry):

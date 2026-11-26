@@ -1,5 +1,11 @@
 # Supermodel startup
 
+## Where work goes
+
+- **EDA goes in `eda/`, always.** For any look at the data ("look at X", "why is Y missing?", a quick plot or count), run `supermodel eda "<question>"` (the `/eda` guide in `.claude/commands/eda.md`). It writes one marimo notebook per question, `eda/YYYY-MM-DD-<slug>.py`, and renders its `.html` next to it. Edit that notebook to dig further, then refresh it with `supermodel eda --render eda/<file>.py`. Do not write analysis scripts, notebooks or plots anywhere else (not the project root, `modeling/`, `docs/`, or a temp folder), and do not run one-off analysis in a shell. Nothing imports from `eda/`. When a finding should change the modeling, add a line to `memory/decisions.md`. If a transform proves useful, move it into `modeling/steps/` as a registered step.
+- **Models start from the templates, so they stay reusable.** Every model is assembled from registered components in `modeling/`: steps, estimators and model classes. `supermodel new-experiment` starts its config from the parent experiment, or from the kind's baseline when there is no parent. Change the config first: steps, estimator, params, seed. Write new code only when no registered component does the job. Then copy the closest template (`modeling/steps/preprocess.py` or `features.py` for a step, `modeling/estimators/baselines.py` or `gbm.py` for an estimator, `modeling/model_classes/tabular.py` for a new structure; in a custom project, an existing method in `modeling/methods/`) into a new module. Give it a new registered name and a test, and select it by name in the experiment config, so other experiments can reuse it. Never define a model inline in an experiment, notebook, script or runner file, and never edit a registered component in a way that changes results recorded for earlier experiments; register a new name instead.
+- **Plans and notes go in `docs/`.** Before multi-step work, write a plan in `docs/plans/<date>-<topic>.md` (goal, approach, steps, open questions) and keep its status current. Put what should be remembered across sessions (data quirks, gotchas, how-tos, references, what the modeler asked for) in `docs/notes/<topic>.md`, adding to an existing note before starting a new one. Read both when resuming ongoing work. Scores stay in `experiments/`, decisions in `memory/decisions.md`, and the automatic daily log in `memory/sessions/`.
+
 ## When asked to build, try, train or compare a model
 
 1. Create an experiment **before implementation**, even for a quick prototype. Use `supermodel new-experiment "<testable hypothesis>" --expected "<measurable change>"` and specify the parent when available. Record the comparator, metric and expected direction. Reuse an ID only for the same hypothesis and model configuration.
@@ -12,7 +18,7 @@ For “run a backtest” or “back test”, follow `.claude/commands/backtest.m
 
 Follow the project's data access rules in `DATA_ACCESS.md` throughout setup, EDA and experiments.
 
-Read `supermodel.yaml`, `memory/brief.md` and `memory/state.md` when you open this project. For experiment history, read the latest rows in `experiments/ledger.tsv` and, if present, `champion/champion.json`.
+Read `supermodel.yaml`, `memory/brief.md`, `memory/state.md` and any active plans in `docs/plans/` when you open this project. For experiment history, read the latest rows in `experiments/ledger.tsv` and, if present, `champion/champion.json`.
 
 If `kind: unset`, use the modeler's description, document or data path to follow `.claude/commands/setup.md`. It contains the instructions for profiling inputs, running `supermodel configure`, and marking guesses for review. Ask at most one question, only when you cannot infer a runnable configuration.
 

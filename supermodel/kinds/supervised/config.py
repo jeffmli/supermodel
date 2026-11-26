@@ -31,7 +31,7 @@ def validate_sections(cfg: dict, complete: bool) -> None:
     if split is not None:
         _known_keys(split, "split", {"policy", "n_folds", "seed", "group_col", "stratify_col", "n_bins",
                                      "time_col", "scheme", "val_window", "gap", "min_train", "fold_col",
-                                     "max_feature_lag"})
+                                     "max_feature_lag", "horizon"})
         _check("policy" in split, "split.policy", "required")
         pol = split["policy"]
         _check(pol in SPLIT_POLICIES, "split.policy", f"must be one of {SPLIT_POLICIES}")
@@ -49,6 +49,10 @@ def validate_sections(cfg: dict, complete: bool) -> None:
                 _check(isinstance(split[ck], str), f"split.{ck}", "must be a column name")
         if "scheme" in split:
             _check(split["scheme"] in ("expanding", "sliding"), "split.scheme", "must be 'expanding' or 'sliding'")
+        if split.get("horizon") is not None:
+            _check(pol == "time", "split.horizon", "only applies to split.policy 'time' (rolling-origin forecasts)")
+            _check(_duration_ok(split["horizon"]) and split["horizon"] not in (0, "0", "0d"), "split.horizon",
+                   "must be a positive number or a duration like '1d'")
         for dk in ("val_window", "gap", "min_train", "max_feature_lag"):
             if dk in split:
                 _check(_duration_ok(split[dk]), f"split.{dk}", "must be a non-negative number or a duration like '7d'")

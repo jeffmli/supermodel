@@ -3,7 +3,7 @@
     python runner/run.py E014
 
 1. verify the pin and manifest (refuse on any mismatch)
-2. refuse if the tree is dirty outside experiments/, modeling/, eda/, memory/;
+2. refuse if the tree is dirty outside experiments/, modeling/, eda/, memory/, docs/;
    commit code changes and the experiment's config so the row maps to a commit
 3. produce outputs with the kind's pinned runner/kind.py (in a subprocess, under run.timeout_s)
 4. score them with runner/kind.py (which uses the frozen eval/); a failed check is a crash
@@ -56,7 +56,7 @@ import yaml  # noqa: E402
 from runner import ledger as L  # noqa: E402
 from supermodel import config as C  # noqa: E402
 
-ALLOWED_DIRTY = ("experiments/", "modeling/", "eda/", "memory/")
+ALLOWED_DIRTY = ("experiments/", "modeling/", "eda/", "memory/", "docs/")
 EXIT_CRASH, EXIT_REFUSED = 1, 3
 
 
@@ -95,7 +95,8 @@ def verify_integrity():
 def commit_inputs(exp_dir: Path, hypothesis: str) -> str:
     bad = [p for p in dirty_paths() if not p.startswith(ALLOWED_DIRTY)]
     if bad:
-        raise Refused("uncommitted changes outside experiments/, modeling/, eda/ and memory/: " + ", ".join(bad[:10]))
+        raise Refused("uncommitted changes outside experiments/, modeling/, eda/, memory/ and docs/: "
+                      + ", ".join(bad[:10]))
     rel = exp_dir.relative_to(ROOT)
     to_add = ["modeling"] + [str(rel / f) for f in ("config.yaml", "hypothesis.md", "protocol.yaml")
                              if (exp_dir / f).exists()]
@@ -200,6 +201,10 @@ def maybe_rescore_champion(cfg_version) -> None:
 def execute(exp_id: str, rescoring: bool = False) -> int:
     cfg = load_cfg()
     verify_integrity()
+    from supermodel import deps
+    missing_deps = deps.refusal(cfg)
+    if missing_deps:
+        raise Refused(missing_deps)
     manifest = json.loads((ROOT / "eval" / "manifest.json").read_text())
     version = manifest["eval_version"]
     if not rescoring:

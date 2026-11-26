@@ -20,6 +20,11 @@ def read_source(path) -> pd.DataFrame:
     raise ValueError(f"unsupported data file '{p}' (use .parquet or .csv)")
 
 
+def _is_text(s: pd.Series) -> bool:
+    """Text columns: object dtype under pandas 2, str dtype under pandas 3."""
+    return pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s)
+
+
 def _looks_like_id(name: str) -> bool:
     n = name.lower()
     return n == "id" or n.endswith("_id") or n.endswith("id") and len(n) <= 6
@@ -36,7 +41,7 @@ def schema_profile(path, target: str | None = None) -> dict:
             info["id_like"] = True
             info["unique_per_row"] = bool(s.nunique() == len(s))
             info["mean_rows_per_value"] = round(len(s) / max(1, s.nunique()), 2)
-        if pd.api.types.is_datetime64_any_dtype(s) or (s.dtype == object and c.lower() in ("date", "time", "timestamp", "ds")):
+        if pd.api.types.is_datetime64_any_dtype(s) or (_is_text(s) and c.lower() in ("date", "time", "timestamp", "ds")):
             t = pd.to_datetime(s, errors="coerce")
             if t.notna().mean() > 0.9:
                 info["time_range"] = [str(t.min()), str(t.max())]

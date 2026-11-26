@@ -45,6 +45,12 @@ def ser_time(v):
     return v.isoformat() if hasattr(v, "isoformat") else (v.item() if hasattr(v, "item") else v)
 
 
+def needs_time_parse(s: pd.Series) -> bool:
+    """Text time columns (object under pandas 2, str under pandas 3) get parsed to datetimes.
+    Datetimes are already parsed; numeric time indexes (day numbers) are kept as numbers."""
+    return not is_datetime(s) and not pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s)
+
+
 def parse_time(v, like: pd.Series):
     return pd.Timestamp(v) if is_datetime(like) else v
 
@@ -181,7 +187,10 @@ def _time_folds(dev: pd.DataFrame, cfg: dict) -> tuple[np.ndarray, dict]:
         fold[((t > val_lo) & (t <= val_hi)).to_numpy()] = k
         folds.append({"val_lo": ser_time(val_lo), "val_hi": ser_time(val_hi),
                       "train_hi": ser_time(train_hi), "train_lo": None if train_lo is None else ser_time(train_lo)})
-    return fold, {"policy": "time", "n_folds": K, "time_col": s["time_col"], "folds": folds}
+    plan = {"policy": "time", "n_folds": K, "time_col": s["time_col"], "folds": folds}
+    if s.get("horizon") is not None:
+        plan["horizon"] = s["horizon"]
+    return fold, plan
 
 
 def training_mask(dev: pd.DataFrame, plan: dict, k: int) -> np.ndarray:
@@ -197,13 +206,37 @@ def training_mask(dev: pd.DataFrame, plan: dict, k: int) -> np.ndarray:
     return (fold != k) & (fold >= 0)
 
 
+def rolling_origins(t: pd.Series, forecast: np.ndarray, horizon):
+    """Rolling-origin forecasts over the rows in `forecast`. Yields (origin, block, history)
+    boolean masks over t: block rows have origin <= t < origin + horizon, history rows have
+    t < origin. With horizon "1d", each day is forecast from the actuals through the day before."""
+    h = to_delta(horizon, t)
+    if not h > to_delta(0, t):
+        raise SplitError("split.horizon: must be positive")
+    forecast = np.asarray(forecast, bool)
+    ft = t[forecast]
+    if ft.empty:
+        return
+    origin, end = ft.min(), ft.max()
+    while origin <= end:
+        block = forecast & ((t >= origin) & (t < origin + h)).to_numpy()
+        if block.any():
+            yield origin, block, (t < origin).to_numpy()
+        origin = origin + h
+
+
+def forecast_blocks(dev: pd.DataFrame, plan: dict, k: int):
+    """Rolling origins for validation fold k when the plan has a horizon (see rolling_origins)."""
+    return rolling_origins(dev[plan["time_col"]], (dev["fold"] == k).to_numpy(), plan["horizon"])
+
+
 # ------------------------------------------------------------------ build + checks
 def build(df: pd.DataFrame, cfg: dict) -> SplitResult:
     if "row_id" in df.columns or "fold" in df.columns:
         raise SplitError("data.source: columns 'row_id' and 'fold' are reserved")
     df = df.reset_index(drop=True).copy()
     tc = _time_col(cfg)
-    if tc and tc in df.columns and df[tc].dtype == object:
+    if tc and tc in df.columns and needs_time_parse(df[tc]):
         try:
             df[tc] = pd.to_datetime(df[tc])
         except (ValueError, TypeError):
@@ -261,9 +294,15 @@ def check(res: SplitResult, cfg: dict) -> None:
         per_group = dev[dev["fold"] >= 0].groupby(s["group_col"])["fold"].nunique()
         if (per_group > 1).any():
             raise SplitError(f"split: {(per_group > 1).sum()} groups appear in more than one validation fold")
+    if s.get("horizon") is not None and s["policy"] != "time":
+        raise SplitError("split.horizon: rolling-origin forecasts need split.policy 'time'")
     if s["policy"] == "time":
         t = dev[s["time_col"]]
         gap = to_delta(s["gap"], t)
+        if s.get("horizon") is not None:
+            h = to_delta(s["horizon"], t)
+            if not to_delta(0, t) < h <= to_delta(s["val_window"], t):
+                raise SplitError("split.horizon: must be positive and no longer than split.val_window")
         lag = s.get("max_feature_lag")
         if lag is not None and to_delta(lag, t) > gap:
             raise SplitError("split.gap: must be at least split.max_feature_lag (the longest feature lag/window)")

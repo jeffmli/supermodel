@@ -2,6 +2,9 @@
 For new model requests, follow the model-development checklist in AGENTS.md: log the hypothesis, dataset and evaluation design in an E### experiment first, register the implementation under modeling/, then run that experiment through the runner and link its evidence.
 For a backtest, use `supermodel backtest`. Follow the project's backtest command guide when present. Apply the modeler's request, otherwise reuse the latest strategy or infer the first one from project configuration. No pin is needed for a development backtest.
 Read and follow `DATA_ACCESS.md` before opening data or delegating analysis.
+EDA always goes in eda/ through `supermodel eda "<question>"` (/eda); no analysis scripts, notebooks or plots elsewhere.
+Models start from the templates: reuse registered components by config; new code copies the nearest template in modeling/ into a newly registered, tested component.
+Plans go in docs/plans/, notes to remember across sessions in docs/notes/ (see docs/CLAUDE.md).
 Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
 If there is no Supermodel project in this folder yet, run /init-project. To change the setup before freeze, run /setup. Don't ask setup questions.
 Task, target, metrics and split policy are in supermodel.yaml. Don't ask for them; read them.
@@ -31,4 +34,6 @@ End sessions with /wrap-up.
 | "How are we doing?", "what's best?" | `/status` (no new runs) |
 | "Make E014 the champion" | Summarize the case, then tell the modeler: `supermodel crown E014 --reason "..."` |
 | "Is this good enough to ship?" | Tell the modeler: `supermodel promote` (scores the current champion once on the holdout) |
+| "Let's plan the next round", "write up how we'll do X" | A plan in docs/plans/<date>-<topic>.md; keep its status current as steps finish |
+| "Remember that…", "note for next time" | Add to the matching docs/notes/<topic>.md (or start one) |
 | "Let's stop here" | `/wrap-up` |

@@ -188,6 +188,14 @@ def _champion_record(exp_dir: Path, results: dict, version, reason: str, extras:
     }
 
 
+def _missing_deps(cfg: dict, command: str) -> bool:
+    from supermodel import deps
+    msg = deps.refusal(cfg)
+    if msg:
+        print(f"{command} refused: {msg}", file=sys.stderr)
+    return bool(msg)
+
+
 def crown(root: Path, exp_id: str, reason: str) -> int:
     root = Path(root)
     require_terminal("crown")
@@ -207,6 +215,8 @@ def crown(root: Path, exp_id: str, reason: str) -> int:
               f"it is {row['status']} on v{row['eval_version']})", file=sys.stderr)
         return 2
     cfg = C.load(root)
+    if _missing_deps(cfg, "crown"):
+        return 2
     kind = kinds.for_config(cfg)
     exp_dir = _find_exp(root, eid)
     results = json.loads((exp_dir / "results.json").read_text())
@@ -298,6 +308,8 @@ def promote(root: Path, args: list[str]) -> int:
               file=sys.stderr)
         return 2
     cfg = C.load(root)
+    if _missing_deps(cfg, "promote"):
+        return 2
     kind = kinds.for_config(cfg)
     if not kind.has_holdout(manifest):
         print("promote refused: this project has no holdout to score the champion on.", file=sys.stderr)

@@ -183,3 +183,84 @@ def test_function_steps_never_receive_y(reg):
     s.fit(X, y)
     s.transform(X)
     assert seen["cols"] == list(X.columns)
+
+
+# ------------------------------------------------------------------ forecasting contract and rolling history
+def _series_class(reg, name, case):
+    from modeling.base import ModelClass
+
+    class LastWeek(ModelClass):
+        """A series model with no steps: per-series mean of the last 7 actuals it has seen."""
+        contract_case = case
+
+        def __init__(self, steps, estimator, task_type, **kw):
+            if steps:
+                raise ValueError("LastWeek takes no steps")
+            super().__init__(steps, estimator, task_type, **kw)
+
+        def fit(self, X, y, meta):
+            self.feature_columns_ = list(X.columns)
+            self.steps_, self.estimator_ = [], None
+            self.level_ = self._levels(y, meta)
+            return self
+
+        def fit_fixed(self, X, y, meta, n_iterations):
+            return self.fit(X, y, meta)
+
+        @staticmethod
+        def _levels(y, meta):
+            return y.groupby(meta["series_id"].to_numpy()).apply(lambda v: v.tail(7).mean()).to_dict()
+
+        def predict(self, X, meta, history=None):
+            level = self.level_ if history is None else self._levels(history.y, history.meta)
+            return pd.Series([level[s] for s in meta["series_id"]], index=X.index, name="pred")
+
+    LastWeek.__qualname__ = LastWeek.__name__ = f"LastWeek_{case}"
+    globals()[LastWeek.__name__] = LastWeek  # picklable for the save -> load check
+    reg.MODEL_CLASSES.pop(name, None)
+    return reg.register_model_class(name)(LastWeek)
+
+
+def test_series_model_class_runs_the_forecasting_contract(reg):
+    try:
+        _series_class(reg, "last_week_test", "forecasting")
+        contract.check_model_class(reg, "last_week_test")
+        _series_class(reg, "last_week_tabular_test", "tabular")
+        with pytest.raises(ValueError, match="takes no steps"):
+            contract.check_model_class(reg, "last_week_tabular_test")
+    finally:
+        reg.MODEL_CLASSES.pop("last_week_test", None)
+        reg.MODEL_CLASSES.pop("last_week_tabular_test", None)
+
+
+def test_contract_requires_predict_to_accept_history(reg):
+    from modeling.base import ModelClass
+
+    class NoHistory(ModelClass):
+        def predict(self, X, meta):
+            return super().predict(X, meta)
+    reg.register_model_class("no_history_test")(NoHistory)
+    try:
+        with pytest.raises(AssertionError, match="history"):
+            contract.check_model_class(reg, "no_history_test")
+    finally:
+        reg.MODEL_CLASSES.pop("no_history_test", None)
+
+
+def test_naive_forecast_uses_rolling_history(reg):
+    from modeling.base import History
+    X, y, meta = contract.contract_series_frame()
+    m = reg.build({"steps": [], "estimator": {"name": "naive_forecast",
+                                              "params": {"series_col": "series_id", "window": 7}}},
+                  task_type="forecasting")
+    cut = len(X) // 2
+    m.fit(X.iloc[:cut], y.iloc[:cut], meta.iloc[:cut])
+    static = m.predict(X.iloc[cut:], meta.iloc[cut:])
+    rolling = contract.rolling_forecast(m, X, y, meta, cut)
+    assert not np.allclose(static, rolling)
+    day = meta["date"].iloc[-1]
+    last = (meta["date"] == day).to_numpy()
+    before = (meta["date"] < day).to_numpy()
+    expected = y[before].groupby(meta.loc[before, "series_id"].to_numpy()).apply(lambda v: v.tail(7).mean())
+    got = m.predict(X[last], meta[last], history=History(X[before], y[before], meta[before]))
+    np.testing.assert_allclose(got.to_numpy(), expected.loc[meta.loc[last, "series_id"]].to_numpy())

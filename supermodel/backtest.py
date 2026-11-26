@@ -25,6 +25,10 @@ def run(root, args):
     if config.kind_name(cfg) == "unset":
         raise ValueError("Describe the project or data first so setup can infer a runnable evaluation.")
     kinds.for_config(cfg)
+    from supermodel import deps
+    missing_deps = deps.refusal(cfg)
+    if missing_deps:
+        raise ValueError(missing_deps)
     name = config.kind_name(cfg)
     engine = importlib.import_module(f"supermodel.kinds.{name}.backtest")
     previous = next((item for item in reversed(history) if item["kind"] == name

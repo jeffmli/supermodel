@@ -5,7 +5,7 @@ Modeler-run (terminal; sudo or passphrase where noted):
   supermodel promote | sudo supermodel unfreeze --reason ... | sudo supermodel install [--project PATH]
   supermodel selftest
 Agent-usable helpers (called by the slash commands):
-  supermodel init | configure | profile | check | verify | new-experiment | eda | status | state | wrap-up
+  supermodel init | configure | profile | check | verify | deps | new-experiment | eda | status | state | wrap-up
 """
 from __future__ import annotations
 
@@ -67,6 +67,16 @@ def cmd_init(a):
     brief = Path(a.brief).read_text() if a.brief else None
     root = Path(a.root or os.getcwd())
     opts = {k: v for k, v in _kind_opts(a).items() if v is not None}
+    if a.name:
+        if Path(a.name).name != a.name or a.name in (".", ".."):
+            print(f"Project name '{a.name}' must be a plain folder name (no slashes).", file=sys.stderr)
+            return 2
+        # A --data path is given relative to where the command runs, not to the new folder.
+        src = opts.get("source")
+        if src and not Path(src).is_absolute() and (root / src).exists():
+            opts["source"] = str((root / src).resolve())
+        root = root / a.name
+        root.mkdir(parents=True, exist_ok=True)
     try:
         out = scaffold.init_project(root, kind=a.kind, brief=brief, answers=answers, project_id=a.project_id, **opts)
     except (scaffold.AlreadyInitialized, scaffold.ConfigureRefused, ValueError) as exc:
@@ -74,11 +84,13 @@ def cmd_init(a):
         return 2
     _install_user_commands()
     if a.kind is None and not opts:
+        if a.name:
+            print(f"Created {root.resolve()}. Next: cd {shlex.quote(a.name)}")
         print(f"Created blank Supermodel project {out['project_id']} (kind not set).\n"
               "Open your coding agent here and describe what you want to build. See AGENTS.md for startup.\n"
               f"For Claude Code managed hooks: sudo supermodel install --project \"{root.resolve()}\"")
         return 0
-    print(f"Scaffolded Supermodel project {out['project_id']}.")
+    print(f"Scaffolded Supermodel project {out['project_id']}" + (f" in {root.resolve()}" if a.name else "") + ".")
     _print_configured(out, root)
     return 0
 
@@ -121,6 +133,24 @@ def cmd_check(a):
         return 1
     print("supermodel.yaml is complete. The modeler can run `supermodel freeze` in their terminal.")
     return 0
+
+
+def cmd_deps(a):
+    from supermodel import config as C
+    from supermodel import deps
+    cfg = C.parse(C.read_text(_root(a)))
+    declared = cfg.get("dependencies") or []
+    bad = deps.problems_in(declared) if declared else None
+    if bad:
+        print(f"dependencies: {bad}", file=sys.stderr)
+        return 2
+    if not declared:
+        print("No dependencies declared. Add a `dependencies:` list to supermodel.yaml for packages the "
+              "project's model code imports beyond supermodel's own.")
+        return 0
+    msg = deps.refusal(cfg)
+    print(msg or f"All {len(declared)} declared dependencies are installed ({sys.executable}).")
+    return 1 if msg else 0
 
 
 def cmd_verify(a):
@@ -240,6 +270,10 @@ def cmd_predict(a):
     args.extend(["--stdin"] if a.stdin else ["--data", str(a.data.resolve())])
     if a.out:
         args.extend(["--out", str(a.out.resolve())])
+    if a.history:
+        from supermodel import config as C
+        target = a.target or ((C.parse(C.read_text(root)).get("task") or {}).get("target"))
+        args.extend(["--history", str(a.history.resolve()), "--target", str(target)])
     return subprocess.call([sys.executable, str(runner), *args], cwd=root)
 
 
@@ -300,6 +334,7 @@ def build_parser():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("init", help="create a blank project (kind flags also configure it in one step)")
+    p.add_argument("name", nargs="?", help="create the project in a new folder with this name (default: this folder)")
     _add_kind_flags(p)
     p.add_argument("--kind", choices=kinds.NAMES)
     p.add_argument("--project-id")
@@ -374,9 +409,14 @@ def build_parser():
     p.add_argument("--out", type=Path, help="write predictions as CSV or Parquet (default: stdout)")
     p.add_argument("--model", type=Path, help="saved model directory (default: the project's champion/model)")
     p.add_argument("--meta-cols", default="", help="comma-separated input columns to pass as model metadata")
+    p.add_argument("--history", type=Path,
+                   help="actuals known at forecast time (rows with the target), for rolling-origin forecasters")
+    p.add_argument("--target", help="target column in --history (default: task.target)")
     p.set_defaults(fn=cmd_predict)
 
     sub.add_parser("status", help="best vs champion, recent runs, next steps").set_defaults(fn=cmd_status)
+    sub.add_parser("deps", help="check the dependencies declared in supermodel.yaml; print the install command"
+                   ).set_defaults(fn=cmd_deps)
 
     p = sub.add_parser("report", help="save a Markdown review and a versioned JSON score snapshot")
     p.add_argument("experiments", nargs="*", help="challenger IDs (default: latest run)")

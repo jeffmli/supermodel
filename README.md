@@ -13,21 +13,40 @@ The first `supermodel init` also installs the `/init-project` command into Claud
 
 For Codex or another agent that reads `AGENTS.md`, run `supermodel init` in a new project folder, start the agent there, and describe what you want to build. The generated `AGENTS.md` explains how to load session context and follow the setup workflow using the CLI. The managed session hooks and tool permissions below apply specifically to Claude Code.
 
-Then, in a new folder, run `/init-project` in Claude Code (or `supermodel init`). It creates the whole project skeleton (`data/`, `eda/`, `eval/`, `modeling/`, `experiments/`, `champion/`, `memory/`, `runner/`) with `kind: unset`; run `sudo supermodel install --project "$PWD"` once to install the managed settings and root-owned hooks. Then tell Claude what you want to build: a sentence, a doc or a data path is enough. Claude runs `/setup`, infers the kind (`supervised` or `custom`) and the configuration, marks every guess `# suggested:`, and replies with one summary. There is no interview. You review the guesses, then `supermodel freeze` and `sudo supermodel pin --reason "initial freeze"`.
+Then run `supermodel init my-project`: it creates the folder `my-project/` with the whole project skeleton inside (`data/`, `docs/`, `eda/`, `eval/`, `modeling/`, `experiments/`, `champion/`, `memory/`, `runner/`). Without a name, `supermodel init` (or `/init-project` in Claude Code) sets up the current folder. A `--data` path is read relative to where you run the command. The project starts with `kind: unset`; run `sudo supermodel install --project "$PWD"` once to install the managed settings and root-owned hooks. Then tell Claude what you want to build: a sentence, a doc or a data path is enough. Claude runs `/setup`, infers the kind (`supervised` or `custom`) and the configuration, marks every guess `# suggested:`, and replies with one summary. There is no interview. You review the guesses, then `supermodel freeze` and `sudo supermodel pin --reason "initial freeze"`.
+
+## Project docs
+
+`docs/plans/` holds plans for upcoming work, one Markdown file per topic. `docs/notes/` holds notes worth keeping across sessions: data quirks, gotchas, how-tos and references. The agent reads both when resuming work and keeps plan status current. Scores stay in `experiments/`, decisions in `memory/decisions.md`, and the automatic daily session log in `memory/sessions/`.
 
 ## Model experiments
 
 For a new model, start with `supermodel new-experiment "<hypothesis>" --expected "<effect>"`. Its experiment folder records the hypothesis and a `protocol.yaml` snapshot of the dataset and planned evaluation. Register the implementation in `modeling/` and reference it in that experiment's config. Run `supermodel backtest E###` for development or `supermodel run E###` for frozen evaluation. Each completed backtest links its actual methodology and score back to the experiment.
 
+## Forecasting
+
+For a forecast made after each period closes, set `split.horizon` (for example `"1d"`) with a time split. Each validation window is then scored with rolling origins: the runner cuts it into horizon-long blocks and forecasts each block with `predict(X, meta, history=...)`, where `history` holds every actual from before that block's origin, and nothing later. `supermodel promote` scores the holdout the same way, sending each holdout actual only after the rows it precedes have been forecast. Without `horizon`, the whole window is forecast from the end of training. Projects frozen before this change keep their frozen `eval/` and need a re-scaffolded `eval/` before freeze to use it.
+
+## Project dependencies
+
+The runner uses the Python that runs `supermodel` (for a uv tool install, the tool's own environment). List any extra packages the model code needs in `supermodel.yaml`:
+
+```yaml
+dependencies:
+  - torch>=2.3
+```
+
+`supermodel run`, `backtest`, `crown` and `promote` refuse when a declared package is missing and print the install command. `supermodel deps` does the same check without running anything. Re-run that command after reinstalling the tool.
+
 ## Inference
 
-After crowning a supervised experiment, score new rows with `supermodel predict --data new_rows.csv --out predictions.csv`. The command loads the fitted pipeline from `champion/model/`. CSV and Parquet files are supported. Supply the features listed in `champion/model/meta.json`.
+After crowning a supervised experiment, score new rows with `supermodel predict --data new_rows.csv --out predictions.csv`. The command loads the fitted pipeline from `champion/model/`. CSV and Parquet files are supported. Supply the features listed in `champion/model/meta.json`. For a rolling-origin forecaster, add `--history actuals.csv`: the rows whose target is known when the forecast is made.
 
 ## Evaluation reviews
 
 Ask your agent to “run a backtest”, or use `supermodel backtest`. It uses the latest successful backtest strategy, starting with the project's inferred evaluation settings on the first run. You can run it before freezing. Each run saves its methodology, selected dev rows or cases, scores, and a Markdown report under `experiments/backtests/`.
 
-Use `supermodel backtest --history` to list strategies. For example, `supermodel backtest E002 --set '{"split":{"n_folds":3}}' --reason "Compare three validation windows"` updates the fold count for a supervised project. Use `supermodel backtest --strategy ID` to restore an older methodology as the default after a successful run. Official champion selection and private holdout promotion retain their existing evaluation contract.
+Use `supermodel backtest --history` to list strategies. For example, `supermodel backtest E002 --set '{"split":{"n_folds":3}}' --reason "Compare three validation windows"` updates the fold count for a supervised project. Use `supermodel backtest --strategy ID` to restore an older methodology as the default after a successful run. Official champion selection and private holdout promotion retain their existing evaluation contract. `supermodel status` (and `memory/state.md`) summarize backtests as unofficial, comparing runs only within the latest strategy because different strategies score different splits.
 
 To save an evaluation review, run `supermodel report E002 --title "Baseline comparison" --decision "Keep the baseline" --interpretation "..." --next-step "..."`. Each review has its own folder under `memory/reports/` with a readable `report.md` and a versioned `scores.json`. The baseline and current champion are included automatically. Use `--promotion` to include the recorded aggregate holdout result. To rerun an experiment later, retain its project Git history, frozen data and original software environment alongside the review.
 

@@ -364,32 +364,87 @@ def promote_score(root: Path, champion: dict, manifest: dict, passphrase: str) -
     # The scorer is imported through the restricted project finder before the champion's code runs, so
     # nothing that code writes (a root-level module, an edited eval file) reaches this process.
     ev = _import_project(root, "eval.evaluate")
+    split = manifest["config"].get("split") or {}
+    horizon = split.get("horizon") if split.get("policy") == "time" else None
+    bs = _import_project(root, "eval.build_splits") if horizon is not None else None
     before = worktree_changes(root)
-    # The child process sees only the holdout features; the target stays in this process.
     meta_cols = [c for c in manifest["meta_columns"] if c in hold_X.columns]
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    features = _parquet_bytes(hold_X)
-    with subprocess.Popen([sys.executable, "-m", "runner.predict", "--model", "champion/model", "--stdin",
-                           "--meta-cols", ",".join(meta_cols)], cwd=root, env=env, start_new_session=True,
+    cmd = [sys.executable, "-m", "runner.predict", "--model", "champion/model", "--meta-cols", ",".join(meta_cols)]
+    if horizon is None:
+        # The child process sees only the holdout features; the target stays in this process.
+        cmd.append("--stdin")
+    else:
+        # Rolling origins: the child gets each holdout target only after forecasting the rows it precedes.
+        cmd += ["--stream", "--target", manifest["config"]["task"]["target"]]
+    with subprocess.Popen(cmd, cwd=root, env=env, start_new_session=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
         try:
-            output, error = worker.communicate(features)
+            if horizon is None:
+                output, error = worker.communicate(_parquet_bytes(hold_X))
+                preds = pd.read_parquet(io.BytesIO(output)) if worker.returncode == 0 else None
+            else:
+                preds, error = _stream_holdout(worker, root, manifest, hold_X, hold_y, bs, horizon)
         finally:
             try:
                 os.killpg(worker.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        if worker.returncode != 0:
-            raise RuntimeError("champion prediction failed:\n" + error.decode())
+        if worker.returncode != 0 or preds is None:
+            raise RuntimeError("champion prediction failed:\n" + error.decode(errors="replace"))
     stray = stray_changes(root, before)
     if stray:
         raise RuntimeError("promote refused, no holdout read counted: the champion's code wrote into the "
                            "project while predicting: " + ", ".join(stray[:10]))
-    preds = pd.read_parquet(io.BytesIO(output))
     truth = hold_y.merge(hold_X[["row_id"] + [c for c in meta_cols if c != "row_id"]], on="row_id")
     result = ev.evaluate(preds, split="holdout", y_true=truth, root=root)
     preds.to_parquet(Path(root) / "champion" / "holdout_predictions.parquet", index=False)
     return result
+
+
+def _stream_holdout(worker, root: Path, manifest: dict, hold_X, hold_y, bs, horizon):
+    """Drive runner.predict --stream over the holdout's rolling origins. Each request carries
+    only actuals strictly before its origin (dev rows first, then holdout rows already
+    forecast), and the next request is sent only after the reply arrives."""
+    import io
+    import threading
+
+    import numpy as np
+    import pandas as pd
+
+    from supermodel.modeler import _parquet_bytes
+    errors = []
+    reader = threading.Thread(target=lambda: errors.append(worker.stderr.read()), daemon=True)
+    reader.start()
+
+    def finish(preds):
+        worker.stdin.close()
+        worker.wait()
+        reader.join()
+        return preds, b"".join(errors)
+
+    target = manifest["config"]["task"]["target"]
+    dev = pd.read_parquet(Path(root) / "eval" / "splits" / "dev.parquet").drop(columns=["fold"])
+    hold = hold_X.merge(hold_y, on="row_id", validate="one_to_one")
+    frame = pd.concat([dev, hold[list(dev.columns)]], ignore_index=True)
+    t = frame[manifest["config"]["split"]["time_col"]]
+    sent = np.zeros(len(frame), bool)
+    parts = []
+    try:
+        for _, block, hist in bs.rolling_origins(t, frame["row_id"].isin(hold["row_id"]).to_numpy(), horizon):
+            new = hist & ~sent
+            for df in (frame[new], frame[block].drop(columns=[target])):
+                data = _parquet_bytes(df)
+                worker.stdin.write(len(data).to_bytes(8, "big") + data)
+            worker.stdin.flush()
+            sent |= hist
+            head = worker.stdout.read(8)
+            if len(head) < 8:
+                return finish(None)
+            parts.append(pd.read_parquet(io.BytesIO(worker.stdout.read(int.from_bytes(head, "big")))))
+    except BrokenPipeError:
+        return finish(None)
+    return finish(pd.concat(parts, ignore_index=True) if parts else None)
 
 
 # ====================================================================== memory / experiments

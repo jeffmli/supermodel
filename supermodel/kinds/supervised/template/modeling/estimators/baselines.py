@@ -80,21 +80,28 @@ class Linear(Estimator):
 
 @register_estimator("naive_forecast", task_types=("forecasting", "regression"))
 class NaiveForecast(Estimator):
-    """Mean of the last `window` training observations per series (ordered by
-    `order_col`). With no series_col, one global series; with no order_col, input order."""
+    """Mean of the last `window` observations per series (ordered by `order_col`).
+    With no series_col, one global series; with no order_col, input order. Under
+    rolling-origin evaluation the levels are recomputed from the history the runner
+    passes, so each forecast uses the actuals up to its origin."""
 
     def __init__(self, series_col: str | None = None, order_col: str | None = None, window: int = 28):
         self.series_col, self.order_col, self.window = series_col, order_col, window
 
-    def fit(self, X, y, **_):
+    def _levels(self, X, y):
         df = pd.DataFrame({"y": np.asarray(y, dtype=float)}, index=X.index)
         df["s"] = X[self.series_col].to_numpy() if self.series_col else 0
         df["o"] = X[self.order_col].to_numpy() if self.order_col else np.arange(len(X))
         df = df.sort_values(["s", "o"], kind="mergesort")
-        self.level_ = df.groupby("s")["y"].apply(lambda v: float(v.tail(self.window).mean())).to_dict()
-        self.global_ = float(df["y"].tail(self.window).mean())
+        levels = df.groupby("s")["y"].apply(lambda v: float(v.tail(self.window).mean())).to_dict()
+        return levels, float(df["y"].tail(self.window).mean())
+
+    def fit(self, X, y, **_):
+        self.level_, self.global_ = self._levels(X, y)
         return self
 
-    def predict(self, X):
+    def predict(self, X, history=None):
+        level, glob = (self.level_, self.global_) if history is None or not len(history.y) \
+            else self._levels(history.X, history.y)
         s = X[self.series_col].to_numpy() if self.series_col else np.zeros(len(X))
-        return np.array([self.level_.get(v, self.global_) for v in s], dtype=float)
+        return np.array([level.get(v, glob) for v in s], dtype=float)

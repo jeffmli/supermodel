@@ -70,6 +70,12 @@ def evaluate(root, scratch, cfg, method, model):
         plan = {"policy": "predefined", "n_folds": int(dev["fold"].max()) + 1}
     else:
         dev["fold"], plan = bs.assign_folds(dev, cfg)
+    horizon = cfg["split"].get("horizon")
+    if horizon is not None:
+        if not hasattr(bs, "forecast_blocks"):
+            raise ValueError("split.horizon needs rolling-origin support that this project's frozen eval/ "
+                             "predates; re-scaffold eval/ before freeze, or drop split.horizon.")
+        plan["horizon"] = horizon
     if cfg["split"]["policy"] == "predefined":
         dev = dev.drop(columns=[cfg["split"]["fold_col"]], errors="ignore") if cfg["split"]["fold_col"] != "fold" else dev
     dest = scratch / "eval/splits"

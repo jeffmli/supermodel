@@ -19,6 +19,7 @@ dependencies = [
   "pyrage>=1.1",
   "marimo>=0.26",
   "pexpect>=4.9",
+  "packaging>=23",
   "pytest>=8",
   "pytest-timeout>=2.2",
 ]

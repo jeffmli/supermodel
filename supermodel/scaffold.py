@@ -126,6 +126,9 @@ def init_blank(root: Path, *, project_id: str | None = None, git_init: bool = Tr
     (mem / "state.md").write_text(_blank_state())
     (mem / "decisions.md").write_text("# Decisions\n")
     log_decision(root, "Project initialized", "Blank project; kind not set until /setup.")
+    for sub in ("plans", "notes"):  # kept in git while empty
+        (root / "docs" / sub).mkdir(parents=True, exist_ok=True)
+        (root / "docs" / sub / ".gitkeep").touch()
     (root / "experiments").mkdir(exist_ok=True)
     (root / "experiments" / "ledger.tsv").write_text(LEDGER_HEADER)
     if git_init and not (root / ".git").exists():

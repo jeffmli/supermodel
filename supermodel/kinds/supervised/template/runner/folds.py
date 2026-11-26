@@ -1,4 +1,5 @@
 """Shared training loop for supervised project runners."""
+import importlib
 import time
 
 import pandas as pd
@@ -23,7 +24,12 @@ def fit_folds(cfg, exp_cfg, dev, plan, out_dir=None):
         Xva, _, mva = D.split_frame(va, cfg, feature_cols=list(Xtr.columns), with_target=False)
         model = build_model(exp_cfg, cfg)
         model.fit(Xtr, ytr, mtr)
-        pred = D.prediction_frame(model, Xva, mva, task)
+        if plan.get("horizon") is not None:
+            # Rolling origins: each block is forecast with the actuals before its origin only.
+            bs = importlib.import_module("eval.build_splits")
+            pred = D.rolling_predictions(model, dev, bs.forecast_blocks(dev, plan, k), cfg, list(Xtr.columns), task)
+        else:
+            pred = D.prediction_frame(model, Xva, mva, task)
         pred.insert(1, "fold", k)
         oof_parts.append(pred)
         if out_dir is not None:

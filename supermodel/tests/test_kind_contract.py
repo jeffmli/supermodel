@@ -300,3 +300,31 @@ def test_crown_reverifies_after_the_kind_hook(tmp_path, monkeypatch, capsys):
     assert modeler.crown(root, "E002", "why") == 2
     assert calls["n"] == 2 and "runner/kind.py" in capsys.readouterr().err
     assert not (root / "champion").exists() and not (root / ".champion_staging").exists()
+
+
+def test_init_with_name_creates_the_project_folder(tmp_path, anchor_env):
+    import subprocess
+    import sys
+    pd = pytest.importorskip("pandas")
+    pd.DataFrame({"x": range(60), "y": range(60)}).to_csv(tmp_path / "rows.csv", index=False)
+    cli = [sys.executable, "-m", "supermodel.cli"]
+    r = subprocess.run([*cli, "init", "my-project"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    root = tmp_path / "my-project"
+    assert "cd my-project" in r.stdout and (root / "supermodel.yaml").is_file()
+    assert not (tmp_path / "supermodel.yaml").exists()
+    for rel in ("docs/CLAUDE.md", "docs/plans", "docs/notes", "eda/CLAUDE.md", "AGENTS.md", "memory/brief.md"):
+        assert (root / rel).exists(), rel
+    tracked = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True).stdout.split()
+    assert {"docs/plans/.gitkeep", "docs/notes/.gitkeep", "docs/CLAUDE.md"} <= set(tracked)
+    agents = (root / "AGENTS.md").read_text()
+    assert 'supermodel eda "<question>"' in agents and "docs/plans/" in agents and "copy the closest template" in agents
+    # A relative --data path is read from where the command runs; a second init into the same folder is refused.
+    r = subprocess.run([*cli, "init", "configured", "--data", "rows.csv", "--target", "y", "--task", "regression"],
+                       cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "kind: supervised" in (tmp_path / "configured" / "supermodel.yaml").read_text()
+    again = subprocess.run([*cli, "init", "my-project"], cwd=tmp_path, capture_output=True, text=True)
+    assert again.returncode == 2 and "already has a Supermodel project" in again.stderr
+    bad = subprocess.run([*cli, "init", "a/b"], cwd=tmp_path, capture_output=True, text=True)
+    assert bad.returncode == 2

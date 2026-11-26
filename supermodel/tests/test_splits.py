@@ -135,3 +135,30 @@ def test_reserved_columns_rejected(bs):
     df["row_id"] = 1
     with pytest.raises(bs.SplitError, match="reserved"):
         bs.build(df, cfg({"policy": "random", "n_folds": 5, "seed": 1}, {"method": "random", "frac": 0.2, "seed": 1}))
+
+
+def test_csv_time_column_is_parsed(bs, tmp_path):
+    """CSV text dates load as object (pandas 2) or str (pandas 3); both must parse so day-based
+    durations work. A numeric time index stays numeric."""
+    path = tmp_path / "rows.csv"
+    frame().to_csv(path, index=False)
+    raw = bs.load_source(path)
+    assert not pd.api.types.is_datetime64_any_dtype(raw["t"]), "fixture should load dates as text"
+    c = cfg({"policy": "time", "time_col": "t", "scheme": "expanding", "n_folds": 3, "val_window": "60d",
+             "gap": "7d", "min_train": "180d"}, {"method": "last_window", "window": "60d"})
+    res = bs.build(raw, c)
+    bs.check(res, c)
+    assert pd.api.types.is_datetime64_any_dtype(res.dev["t"])
+    assert sorted(res.dev.loc[res.dev["fold"] >= 0, "fold"].unique()) == [0, 1, 2]
+    numeric = frame().assign(t=np.arange(600))
+    n_cfg = cfg({"policy": "time", "time_col": "t", "scheme": "expanding", "n_folds": 3, "val_window": 60,
+                 "gap": 7, "min_train": 180}, {"method": "last_window", "window": 60})
+    assert pd.api.types.is_integer_dtype(bs.build(numeric, n_cfg).dev["t"])
+
+
+def test_profile_recognizes_csv_dates(tmp_path):
+    from supermodel import profile
+    path = tmp_path / "rows.csv"
+    frame().rename(columns={"t": "date"}).to_csv(path, index=False)
+    prof = profile.schema_profile(path, "y")
+    assert prof["time_columns"] == ["date"]

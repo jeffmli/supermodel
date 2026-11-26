@@ -9,6 +9,10 @@ Contract:
     structure (inner splits, windowing), never as features.
   * Outputs are indexed by meta.row_id, in input order. An estimator that returns
     output with a different index is rejected.
+  * predict(X, meta, history=None): under rolling-origin evaluation (split.horizon) the
+    runner passes a History of actuals known at the forecast origin (rows with time <
+    origin, target included). It never holds the rows being predicted. Estimators whose
+    predict accepts `history` receive it with X already run through the fitted steps.
 """
 from __future__ import annotations
 
@@ -45,6 +49,22 @@ class InnerSplitSpec:
     stratify: bool = False
     gap: object = None
     seed: int = 0
+
+
+@dataclass(frozen=True)
+class History:
+    """Actuals known at a forecast origin, shaped like fit's arguments. Built by the
+    runner, which guarantees every row is strictly before the origin."""
+    X: pd.DataFrame
+    y: pd.Series
+    meta: pd.DataFrame
+
+
+def accepts_history(fn) -> bool:
+    try:
+        return "history" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 # ------------------------------------------------------------------ steps
@@ -127,6 +147,9 @@ class Estimator:
 # ------------------------------------------------------------------ model class
 class ModelClass:
     name = "base"
+    # Which generic contract case modeling/tests runs on this class: "tabular" (mixed-type
+    # columns through steps + an estimator) or "forecasting" (series rows, rolling history).
+    contract_case = "tabular"
 
     def __init__(self, steps, estimator, task_type: str, early_stopping: EarlyStoppingConfig | None = None,
                  inner_split: InnerSplitSpec | None = None, seed: int = 0, config: dict | None = None):
@@ -296,15 +319,23 @@ class ModelClass:
             return pd.Series(arr, index=index, name="pred")
         return pd.DataFrame(arr, index=index, columns=columns)
 
-    def predict(self, X: pd.DataFrame, meta: pd.DataFrame):
-        Xt = self._prepare(X, meta)
-        return self._wrap(self.estimator_.predict(Xt), X.index)
+    def _call(self, fn, Xt, history: History | None):
+        """Call an estimator method, handing it the history when it asks for one."""
+        if history is None or not accepts_history(fn):
+            return fn(Xt)
+        self._check(history.X, history.y, history.meta)
+        hX = self._transform(self.steps_, history.X[self.feature_columns_].copy())
+        return fn(Xt, history=History(hX, history.y.copy(), history.meta.copy()))
 
-    def predict_proba(self, X: pd.DataFrame, meta: pd.DataFrame) -> pd.DataFrame:
+    def predict(self, X: pd.DataFrame, meta: pd.DataFrame, history: History | None = None):
+        Xt = self._prepare(X, meta)
+        return self._wrap(self._call(self.estimator_.predict, Xt, history), X.index)
+
+    def predict_proba(self, X: pd.DataFrame, meta: pd.DataFrame, history: History | None = None) -> pd.DataFrame:
         if self.task_type != "classification":
             raise TypeError("predict_proba is for classification only")
         Xt = self._prepare(X, meta)
-        out = self.estimator_.predict_proba(Xt)
+        out = self._call(self.estimator_.predict_proba, Xt, history)
         return self._wrap(out, X.index, columns=list(self.classes_))
 
     # -------------------------------------------------------------- persistence

@@ -297,6 +297,8 @@ Supermodel never picks a split. `build_splits.py` has no defaults: if a field th
 | `time` | `time_col`, `scheme` (`expanding` or `sliding`), `n_folds`, `val_window`, `gap`, `min_train` | Forecasting, or any data where order matters |
 | `predefined` | `fold_col` | The modeler supplies fold assignments as a column in the source |
 
+A `time` split may also set `horizon` (for example `"1d"`) for rolling-origin evaluation: each validation window, and the holdout at promote, is forecast block by block, and every forecast gets the actuals from before its origin through `predict(X, meta, history=...)`.
+
 Suggestions `/init-project` shows (not applied automatically):
 
 | Task type | Commonly used split | Commonly used primary metric | Common secondary metrics |

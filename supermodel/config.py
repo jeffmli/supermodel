@@ -20,7 +20,8 @@ HOLDOUT_METHODS = ("group", "stratified", "stratified_group", "random", "last_wi
 PINNED_SECTIONS = ("task", "split", "holdout", "metric", "keep_rule", "promote")
 # Pinned for every kind; each kind adds its own `pinned_sections`.
 CORE_PINNED_SECTIONS = ("kind", "keep_rule", "promote")
-TOP_LEVEL = ("project", "kind", "evaluation", "task", "data", "split", "holdout", "metric", "keep_rule", "promote", "run")
+TOP_LEVEL = ("project", "kind", "evaluation", "task", "data", "split", "holdout", "metric", "keep_rule", "promote", "run",
+             "dependencies")
 SUGGESTED_MARKER = "# suggested:"
 
 # Required split fields per policy (the spec's table). No defaults are ever filled in.
@@ -130,6 +131,11 @@ def validate(cfg: dict, *, complete: bool) -> dict:
         if "id" in proj:
             _check(isinstance(proj["id"], str) and re.fullmatch(r"[A-Za-z0-9_.-]+", proj["id"]) is not None,
                    "project.id", "must be a simple identifier")
+
+    if "dependencies" in cfg:
+        from supermodel import deps
+        bad = deps.problems_in(cfg["dependencies"])
+        _check(bad is None, "dependencies", bad or "")
 
     kname = cfg.get("kind", "supervised")
     if kname == "unset":
