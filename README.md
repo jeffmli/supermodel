@@ -38,6 +38,9 @@ Regenerate the Markdown with `supermodel report --from-json path/to/scores.json`
 EDA notebooks are [marimo](https://marimo.io) `.py` files in `eda/`. `supermodel eda "<question>"` writes one, runs it, and renders `eda/<name>.html` next to it: open that file in a browser, no server to start. After editing a notebook, `supermodel eda --render eda/<name>.py` refreshes its page; `marimo edit eda/<name>.py` opens it interactively. The overview notebook is rendered when the project is configured.
 
 ## Develop
+
+For a worked ablation study, run `.venv/bin/python -m pytest -q supermodel/tests/test_ablation_workflow.py`. It trains a linear baseline on synthetic data, adds one squared feature, then removes it while keeping the estimator and validation folds fixed. The test recomputes RMSE from saved predictions and checks that removing the feature recovers baseline performance.
+
 ```bash
 uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e .
 .venv/bin/supermodel selftest                                  # test layers 1-4, ~3 min on CPU

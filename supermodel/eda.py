@@ -238,9 +238,22 @@ def new_eda(root: Path, question: str) -> Path:
     root = Path(root)
     template = root / "eda" / "_template.py"
     generic = template.exists() and template.read_text().startswith(GENERIC_MARKER)
-    out = root / "eda" / f"{today()}-{slugify(question)}.py"
-    (write_generic_notebook if generic else write_notebook)(out, question, question)
-    return out
+    source = notebook_source(GENERIC_CELLS if generic else CELLS, question, question, generic=generic)
+    template.parent.mkdir(parents=True, exist_ok=True)
+    stem = f"{today()}-{slugify(question)}"
+    from itertools import count
+    for number in count(1):
+        suffix = "" if number == 1 else f"-{number}"
+        out = template.parent / f"{stem}{suffix}.py"
+        if out.with_suffix(".html").exists():
+            continue
+        try:
+            stream = out.open("x")
+        except FileExistsError:
+            continue
+        with stream:
+            stream.write(source)
+        return out
 
 
 def render(path: Path, timeout: int = 300) -> Path:
