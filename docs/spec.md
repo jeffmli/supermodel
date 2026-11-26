@@ -42,7 +42,7 @@ What using Supermodel looks like from an empty folder to a first result:
 2. **Open Claude Code in a new project folder** with your data in `data/` (or a path to it), and say what you're trying to do in plain words, for example "I want to predict which users will churn."
 3. **Give Claude your context.** `/init-project` creates a blank project (`kind: unset`). You then say what you want to build, with whatever you have: a sentence, a doc or a data path. Claude runs `/setup` (see First run: setup from context): it infers the kind and the configuration, takes a schema-only look at the data, writes `memory/brief.md` with its open questions, and fills `supermodel.yaml` with marked guesses. There is no interview.
 4. **Decide the evaluation design.** Claude has suggested a split policy, holdout and metric (or, for custom projects, the evaluation section and an evaluator draft) from your context and the data's structure, and explained each one. You edit or accept them in `supermodel.yaml`, deleting each `# suggested:` marker.
-5. **Freeze and pin**, in your own terminal: `supermodel freeze`, then `sudo supermodel pin --reason "initial freeze"`.
+5. **Freeze**, in your own terminal: `supermodel freeze`. It shows the suggested split, holdout and metric for you to accept, edit or abort, freezes, then makes one sudo call that installs the guards if needed and pins (`sudo supermodel pin --install`).
 6. **Run the baseline.** Say "run the baseline". Claude creates E001 from the baseline estimator for your task type and runs it.
 7. **Iterate.** Ask for EDA, new features or new models in plain language. When you like a result, crown it with `supermodel crown`; when you're ready to check it, run `supermodel promote`.
 8. **End each session** with "let's stop here", which runs `/wrap-up`.
@@ -373,7 +373,7 @@ The file is loaded with `yaml.safe_load` and validated against a schema, so a ty
 4. Encrypts the holdout with `age` under a passphrase the modeler chooses, storing features (`holdout.X.age`) and target (`holdout.y.age`) separately, and deletes the plaintext.
 5. Writes `manifest.json` and logs a decision.
 
-The modeler then runs `sudo supermodel pin --reason "initial freeze"` (see Trust anchor).
+`supermodel freeze` then pins in the same run, with one sudo prompt (see Trust anchor). Only that pin/install step runs as root; the split step, which imports the project's `eval/` code, never does.
 
 ### Manifest
 

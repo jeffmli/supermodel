@@ -78,6 +78,19 @@ def managed_settings(hooks_dir: Path, project: Path | None, existing: dict | Non
     return s
 
 
+def is_installed(project: Path | None = None) -> bool:
+    """Hooks, managed settings and (for a project) its deny rules are all in place."""
+    hd = paths.hooks_dir()
+    msp = paths.managed_settings_path()
+    if not all((hd / name).is_file() for name in HOOKS) or not msp.is_file():
+        return False
+    try:
+        deny = set((json.loads(msp.read_text()).get("permissions") or {}).get("deny") or [])
+    except (OSError, ValueError):
+        return False
+    return set(deny_rules(project)) <= deny
+
+
 def install(project: Path | None = None) -> int:
     if not (paths.test_mode() or paths.is_root()):
         print("`supermodel install` writes root-owned files; run it with sudo.", file=sys.stderr)

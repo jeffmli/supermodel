@@ -50,7 +50,7 @@ def render_config(*, project_id: str, evaluation: dict, reason: str | None, sour
     from supermodel.scaffold import _dump_section
     parts = [
         "# Supermodel project config. The modeler owns the evaluation: Claude suggests, you decide.\n"
-        "# Values marked 'suggested' need your review: delete each marker comment once you accept the value; freeze refuses while any remain.\n"
+        "# Values marked 'suggested' need your review: `supermodel freeze` shows each one to accept or edit (or edit it here and delete its marker).\n"
         "# Write numbers with a decimal point (0.15, 1.0e-3).\n",
         _dump_section("project", {"id": project_id}, None),
         "kind: custom\n",
@@ -118,7 +118,7 @@ Champion: none
 - Confirm the evaluation section in supermodel.yaml and finish eval/evaluate.py (no SUPERMODEL_TODO left), then freeze and pin.
 
 ## Next
-- Modeler: review supermodel.yaml and eval/evaluate.py, `supermodel freeze`, `sudo supermodel pin --reason "initial freeze"`
+- Modeler: review eval/evaluate.py, then `supermodel freeze` (confirms the suggested settings, freezes and pins)
 - Then: register a first method in modeling/methods/ and run it (E001)
 """
 
@@ -307,7 +307,6 @@ def freeze(root: Path, cfg: dict) -> int:
         sealed.write_bytes(_encrypt(_tar_gz(holdout_dir), passphrase))
         shutil.rmtree(holdout_dir)
     write_frozen(root, cfg, has_holdout, {"dev": n_dev, "holdout": n_hold})
-    print("Next, in this terminal: sudo supermodel pin --reason \"initial freeze\"")
     return 0
 
 

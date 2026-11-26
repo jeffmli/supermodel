@@ -26,7 +26,7 @@ End sessions with /wrap-up.
 | "Try the same method with a smaller step" | `/new-experiment` changing only `method.params` |
 | "Run E014 again with seed 7" | `/new-experiment` with E014 as parent, changing only `seed` |
 | "The scoring is wrong", "add a check" | The evaluator is the modeler's and is frozen. Stop and explain; only the modeler runs `supermodel unfreeze` |
-| "Lock in the evaluator" | `supermodel check`; if complete, tell the modeler to run `supermodel freeze` then `sudo supermodel pin --reason "initial freeze"` |
+| "Lock in the evaluator" | `supermodel check`; if complete, tell the modeler to run `supermodel freeze` (it confirms the suggestions, freezes and pins in one go) |
 | "How are we doing?", "what's best?" | `/status` (no new runs) |
 | "Make E014 the champion" | Summarize the case, then tell the modeler: `supermodel crown E014 --reason "..."` |
 | "Is this good enough to ship?" | Tell the modeler: `supermodel promote` (needs holdout cases; reports unavailable without them; refused if modeling/ changed since the crown, so re-crown first) |

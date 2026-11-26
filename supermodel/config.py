@@ -192,8 +192,8 @@ def validate_for_freeze(root: Path) -> dict:
     if marks:
         lines = "\n".join(f"  line {n}: {l}" for n, l in marks)
         raise ConfigError(
-            "supermodel.yaml: suggested values have not been confirmed. Read each one, edit or accept it, "
-            f"and delete its '# suggested:' marker before freezing:\n{lines}")
+            "supermodel.yaml: suggested values have not been confirmed. `supermodel freeze` shows each one "
+            f"to accept or edit (or delete its '# suggested:' marker by hand):\n{lines}")
     return validate(parse(text), complete=True)
 
 

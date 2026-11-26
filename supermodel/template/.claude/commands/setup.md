@@ -13,7 +13,7 @@ Configure the project from it. Do not interview the modeler. Infer, configure, t
 3. Write the brief to a temp file (under 60 lines: purpose, prediction moment or inputs/outputs, target or score, data, structure, cost of errors, current approach, constraints, known risks, and an "Open questions" list for everything you could not infer). Write the answers you did infer to a JSON file. Then run one of:
    - `supermodel configure --kind supervised --data <path> --task <type> --target <col> [--entity-col <c>] [--time-col <c>] [--query-col <c>] [--series-col <c>] [--id-cols <a,b>] --brief <brief.md> --answers <answers.json>`
    - `supermodel configure --kind custom --primary <name> --direction {higher,lower} [--data <path>] --brief <brief.md> --answers <answers.json>`
-4. Every guessed pinned value in supermodel.yaml must carry `# suggested: <reason>` (configure adds the marker; make sure the reason is specific). The modeler owns split, holdout, metric and evaluation: you suggest, they accept or edit and delete each marker.
+4. Every guessed pinned value in supermodel.yaml must carry `# suggested: <reason>` (configure adds the marker; make sure the reason is specific). The modeler owns split, holdout, metric and evaluation: you suggest; they accept or edit each one when `supermodel freeze` shows it.
 5. For `custom`, draft `eval/evaluate.py` from the context:
    - Use `eval/helpers.py`: `check(name, passed, detail)` and `result(primary, value, std=..., per_unit=..., secondary=..., checks=[...])`. The primary name must match `--primary`.
    - Prepare dev cases as matching files under `eval/cases/dev/inputs/` and `eval/cases/dev/answers/`. If a holdout is justified, describe the proposed selection rule and ask the modeler to prepare those private pairs under `eval/cases/holdout/inputs/` and `answers/` before freeze. Freeze encrypts the folder and deletes the plaintext.
@@ -27,7 +27,7 @@ Configure the project from it. Do not interview the modeler. Infer, configure, t
    - the kind and why;
    - each guess with its reason, marked as suggested;
    - the open questions (also in memory/brief.md);
-   - the modeler's next steps, to run in their own terminal: edit or accept the suggestions and delete each `# suggested:` marker and `SUPERMODEL_TODO`, then `supermodel freeze`, then `sudo supermodel pin --reason "initial freeze"`. If hooks are not installed yet: `sudo supermodel install --project "$PWD"`.
+   - the modeler's next steps, to run in their own terminal: finish any `SUPERMODEL_TODO`, then `supermodel freeze`. Freeze shows each `# suggested:` value for them to accept or edit, then installs the guards if needed and pins, with one sudo prompt. Leave the markers for the modeler; never remove them yourself.
 
 Ask a question only if no runnable configuration is possible (no idea what is being built, no data, no score). Then ask exactly one question and stop.
 

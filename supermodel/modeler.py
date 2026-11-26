@@ -2,6 +2,11 @@
 
 Each needs a real terminal (Claude's Bash tool is not one); pin, crown's re-pin and
 unfreeze need sudo outside test mode; promote needs the holdout passphrase.
+
+`supermodel freeze` is the one command a modeler runs to lock the evaluation: it shows
+the suggested split/holdout/metric for confirmation (accept, edit or abort), freezes,
+then makes one sudo call that installs the guards if needed and pins. Only that last
+root step runs as root; splitting (which imports the project's eval/ code) never does.
 """
 from __future__ import annotations
 
@@ -11,6 +16,8 @@ import importlib
 import io
 import json
 import os
+import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -62,10 +69,72 @@ def _parquet_bytes(df: pd.DataFrame) -> bytes:
 
 
 # ====================================================================== freeze
+def _suggestions(text: str) -> list[tuple[str, str]]:
+    """(top-level section, reason) for each `# suggested:` marker, in file order."""
+    lines, out = text.splitlines(), []
+    for n, _ in C.suggested_markers(text):
+        section = next((m.group(1) for line in reversed(lines[:n])
+                        if (m := re.match(r"^([A-Za-z_][\w-]*)\s*:", line))), "?")
+        reason = lines[n - 1].split(C.SUGGESTED_MARKER, 1)[1].strip()
+        reason = re.sub(r"^confirm before freeze\s*[—-]\s*", "", reason)
+        out.append((section, reason))
+    return out
+
+
+def _strip_markers(text: str) -> str:
+    return "\n".join(re.sub(r"\s*" + re.escape(C.SUGGESTED_MARKER) + r".*$", "", line) if C.SUGGESTED_MARKER in line
+                     else line for line in text.splitlines()) + ("\n" if text.endswith("\n") else "")
+
+
+def _edit(path: Path) -> None:
+    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    subprocess.call([*shlex.split(editor), str(path)])
+
+
+def confirm_suggestions(root: Path) -> bool:
+    """Show each suggested value with its reason; the modeler accepts (markers removed here),
+    edits supermodel.yaml in $EDITOR, or aborts. Runs only in a real terminal."""
+    import yaml
+    path = root / "supermodel.yaml"
+    while True:
+        text = path.read_text()
+        found = _suggestions(text)
+        if not found:
+            return True
+        try:
+            cfg = C.parse(text)
+        except C.ConfigError as exc:
+            print(f"\n{exc}")
+            cfg = None
+        print("\nThese evaluation settings were suggested and need your decision:\n")
+        for section, reason in found:
+            value = cfg.get(section) if isinstance(cfg, dict) else None
+            print(yaml.safe_dump({section: value}, sort_keys=False, default_flow_style=False).rstrip())
+            print(f"  why: {reason}\n")
+        ans = input("Accept these values [a], edit supermodel.yaml [e], or abort [q]: ").strip().lower()
+        if ans in ("a", "accept"):
+            new = _strip_markers(text)
+            try:
+                C.validate(C.parse(new), complete=True)
+            except C.ConfigError as exc:
+                print(f"Can't accept as is: {exc}\nChoose [e] to fix it.")
+                continue
+            path.write_text(new)
+            log_decision(root, "Confirmed suggested evaluation settings",
+                         "Accepted at freeze: " + ", ".join(dict.fromkeys(s for s, _ in found)) + ".")
+            print("Accepted.")
+            return True
+        if ans in ("e", "edit"):
+            _edit(path)
+            continue
+        print("Not frozen.")
+        return False
+
+
 def freeze(root: Path) -> int:
     root = Path(root)
-    try:
-        cfg = C.validate_for_freeze(root)
+    try:  # a broken or incomplete config is reported first, terminal or not
+        C.validate(C.parse(_strip_markers(C.read_text(root))), complete=True)
     except C.ConfigError as exc:
         print(f"freeze refused: {exc}", file=sys.stderr)
         return 2
@@ -73,7 +142,23 @@ def freeze(root: Path) -> int:
     if (root / "eval" / "manifest.json").exists():
         print("eval/ is already frozen. To change it, run `sudo supermodel unfreeze --reason ...` first.", file=sys.stderr)
         return 2
-    return kinds.for_config(cfg).freeze(root, cfg)
+    try:
+        if not confirm_suggestions(root):
+            return 1
+        cfg = C.validate_for_freeze(root)
+    except C.ConfigError as exc:
+        print(f"freeze refused: {exc}", file=sys.stderr)
+        return 2
+    rc = kinds.for_config(cfg).freeze(root, cfg)
+    if rc != 0:
+        return rc
+    version = json.loads((root / "eval" / "manifest.json").read_text()).get("eval_version", 1)
+    reason = "initial freeze" if str(version) == "1" else f"freeze eval v{version}"
+    rc = install_and_pin(root, reason)
+    if rc != 0:
+        print("Frozen, but not pinned: runs stay blocked until you pin. In this terminal:\n"
+              f"  sudo supermodel pin --install --reason \"{reason}\"", file=sys.stderr)
+    return rc
 
 
 # ====================================================================== pin
@@ -133,6 +218,20 @@ def repin_command(root: Path, reason: str) -> list[str]:
     sys.path, so an agent-written `supermodel/` package in the project never runs as root."""
     return ["sudo", sys.executable, "-I", "-m", "supermodel.cli", "--root", str(Path(root).resolve()),
             "pin", "--reason", reason]
+
+
+def install_and_pin(root: Path, reason: str) -> int:
+    """The single root step after freeze: install the guards if they aren't installed for this
+    project, then pin. One sudo prompt outside test mode."""
+    if paths.test_mode() or paths.is_root():
+        from supermodel import install
+        if not install.is_installed(root):
+            rc = install.install(root)
+            if rc != 0:
+                return rc
+        return pin(root, reason)
+    print("Installing the guards (if needed) and pinning requires sudo:")
+    return subprocess.call([*repin_command(root, reason), "--install"], cwd="/")
 
 
 def repin(root: Path, reason: str) -> int:

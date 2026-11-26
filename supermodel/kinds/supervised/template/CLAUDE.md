@@ -25,7 +25,7 @@ End sessions with /wrap-up.
 | "Set this up for the churn data", or opening Claude in a folder with no Supermodel project | `/init-project` for a blank project, then `/setup`: infers the configuration from the context, profiles the schema, writes the brief, suggests split/holdout/metric for the modeler to confirm |
 | "The target definition changed", "we learned the predictions are made weekly" | `/brief`: update memory/brief.md, log a decision, flag conflicts with the frozen eval |
 | "Look at X", "why is Y missing so often?" | `/eda <question>`: new notebook from the template, dev data only (schema-only before freeze) |
-| "Lock in the splits" | `supermodel check`; if complete, tell the modeler to run `supermodel freeze` then `sudo supermodel pin --reason "initial freeze"` |
+| "Lock in the splits" | `supermodel check`; if complete, tell the modeler to run `supermodel freeze` (it confirms the suggestions, freezes and pins in one go) |
 | "Try target encoding instead of one-hot" | `/new-experiment` with the same model class and estimator, new steps list; add the step to modeling/steps/ (with a test) if missing |
 | "Try LightGBM instead" | `/new-experiment` with the same steps, new estimator |
 | "Build a two-stage model" | New family in modeling/model_classes/ (with a test), then an experiment that uses it |

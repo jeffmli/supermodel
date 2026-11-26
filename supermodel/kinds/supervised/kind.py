@@ -53,7 +53,7 @@ def render_config(*, project_id: str, task: dict, source: str, suggestions: dict
     from supermodel.scaffold import _dump_section
     parts = [
         "# Supermodel project config. The modeler owns split, holdout and metric: Claude suggests, you decide.\n"
-        "# Values marked 'suggested' need your review: delete each marker comment once you accept the value; freeze refuses while any remain.\n"
+        "# Values marked 'suggested' need your review: `supermodel freeze` shows each one to accept or edit (or edit it here and delete its marker).\n"
         "# Write numbers with a decimal point (0.15, 1.0e-3).\n",
         _dump_section("project", {"id": project_id}, None),
         "kind: supervised\n",
@@ -123,7 +123,7 @@ Champion: none
 - Confirm split, holdout and metric in supermodel.yaml, then freeze and pin.
 
 ## Next
-- Modeler: review supermodel.yaml, `supermodel freeze`, `sudo supermodel pin --reason "initial freeze"`
+- Modeler: `supermodel freeze` (confirms the suggested settings, freezes and pins)
 - Then: run the baseline (E001)
 """
 
@@ -236,7 +236,6 @@ def freeze(root: Path, cfg: dict) -> int:
         return 1
     passphrase = _ask_passphrase(confirm=True)
     write_frozen(root, cfg, res, passphrase)
-    print("Next, in this terminal: sudo supermodel pin --reason \"initial freeze\"")
     return 0
 
 

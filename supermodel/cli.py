@@ -121,9 +121,11 @@ def cmd_profile(a):
 def cmd_check(a):
     from supermodel import config as C
     from supermodel import kinds
+    from supermodel.modeler import _strip_markers, _suggestions
     root = _root(a)
     try:
-        cfg = C.validate_for_freeze(root)
+        text = C.read_text(root)
+        cfg = C.validate(C.parse(_strip_markers(text)), complete=True)
     except C.ConfigError as exc:
         print(f"Not ready to freeze: {exc}")
         return 1
@@ -131,7 +133,10 @@ def cmd_check(a):
     if blockers:
         print("Not ready to freeze:\n  " + "\n  ".join(blockers))
         return 1
-    print("supermodel.yaml is complete. The modeler can run `supermodel freeze` in their terminal.")
+    pending = list(dict.fromkeys(s for s, _ in _suggestions(text)))
+    confirm = (f" It will show the suggested {', '.join(pending)} for them to accept or edit." if pending else "")
+    print("supermodel.yaml is complete. The modeler runs `supermodel freeze` in their terminal; it freezes, "
+          "installs the guards if needed and pins, with one sudo prompt." + confirm)
     return 0
 
 
@@ -170,7 +175,13 @@ def cmd_freeze(a):
 
 def cmd_pin(a):
     from supermodel import modeler
-    return modeler.pin(_root(a), a.reason)
+    root = _root(a)
+    if a.install:
+        if not (paths.test_mode() or paths.is_root()):
+            print("`supermodel pin --install` writes root-owned files; run it with sudo.", file=sys.stderr)
+            return 2
+        return modeler.install_and_pin(root, a.reason)
+    return modeler.pin(root, a.reason)
 
 
 def cmd_crown(a):
@@ -358,6 +369,8 @@ def build_parser():
 
     p = sub.add_parser("pin", help="[modeler, sudo] write the root-owned pin file")
     p.add_argument("--reason", required=True)
+    p.add_argument("--install", action="store_true",
+                   help="first install the guards for this project if they aren't installed (what freeze runs)")
     p.set_defaults(fn=cmd_pin)
 
     p = sub.add_parser("crown", help="[modeler] make an experiment the champion")
