@@ -1,4 +1,5 @@
 # Supermodel project (custom)
+Read and follow `DATA_ACCESS.md` before opening data or delegating analysis.
 Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
 Scoring settings (primary, direction, secondary) are in supermodel.yaml under `evaluation`. Don't ask for them; read them.
 Never write the evaluation section or eval/. Suggest; the modeler decides.

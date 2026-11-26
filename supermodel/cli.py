@@ -75,8 +75,8 @@ def cmd_init(a):
     _install_user_commands()
     if a.kind is None and not opts:
         print(f"Created blank Supermodel project {out['project_id']} (kind not set).\n"
-              "Describe what you want to build and Claude will run /setup.\n"
-              f"The modeler can install the guards now: sudo supermodel install --project \"{root.resolve()}\"")
+              "Open your coding agent here and describe what you want to build. See AGENTS.md for startup.\n"
+              f"For Claude Code managed hooks: sudo supermodel install --project \"{root.resolve()}\"")
         return 0
     print(f"Scaffolded Supermodel project {out['project_id']}.")
     _print_configured(out, root)
@@ -212,6 +212,21 @@ def cmd_status(a):
     return 0
 
 
+def cmd_report(a):
+    from supermodel import reports
+    try:
+        if a.from_json:
+            print(reports.markdown(json.loads(Path(a.from_json).read_text())), end="")
+            return 0
+        path = reports.save(_root(a), ids=a.experiments, title=a.title, decision=a.decision,
+                            interpretation=a.interpretation, next_step=a.next_step, promotion=a.promotion)
+    except (ValueError, KeyError, OSError) as exc:
+        print(f"Cannot save review: {exc}", file=sys.stderr)
+        return 2
+    print(path)
+    return 0
+
+
 def cmd_state(a):
     from supermodel import memory
     print(memory.write_state(_root(a)).read_text())
@@ -314,6 +329,16 @@ def build_parser():
     p.set_defaults(fn=cmd_run)
 
     sub.add_parser("status", help="best vs champion, recent runs, next steps").set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("report", help="save a Markdown review and a versioned JSON score snapshot")
+    p.add_argument("experiments", nargs="*", help="challenger IDs (default: latest run)")
+    p.add_argument("--title", default="Evaluation review")
+    p.add_argument("--decision", default="Decision pending.")
+    p.add_argument("--interpretation", default="Interpretation pending.")
+    p.add_argument("--next-step", default="Next step pending.")
+    p.add_argument("--promotion", action="store_true", help="include the recorded aggregate promotion result")
+    p.add_argument("--from-json", metavar="scores.json", help="render an archived snapshot to Markdown on stdout")
+    p.set_defaults(fn=cmd_report)
     sub.add_parser("state", help="rewrite memory/state.md facts from the ledger").set_defaults(fn=cmd_state)
 
     p = sub.add_parser("wrap-up", help="session end: log, state.md, commit")

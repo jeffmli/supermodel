@@ -30,6 +30,8 @@ def _copy_tree(src: Path, root: Path) -> dict[str, str]:
             continue
         rel = item.relative_to(src)
         dest = root / rel
+        if rel == Path("AGENTS.md") and (dest.exists() or dest.is_symlink()):
+            continue  # Preserve instructions already owned by this project.
         if item.is_dir():
             dest.mkdir(parents=True, exist_ok=True)
         else:

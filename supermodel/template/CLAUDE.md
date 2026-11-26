@@ -1,4 +1,5 @@
 # Supermodel project
+Read and follow `DATA_ACCESS.md` before opening data or delegating analysis.
 Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
 If supermodel.yaml says `kind: unset`, the project isn't configured. When the modeler describes what they want, run /setup. Don't ask setup questions.
 Task and metric settings are in supermodel.yaml. Don't ask for them; read them.

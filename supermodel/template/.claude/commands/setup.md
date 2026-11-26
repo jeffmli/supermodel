@@ -16,12 +16,12 @@ Configure the project from it. Do not interview the modeler. Infer, configure, t
 4. Every guessed pinned value in supermodel.yaml must carry `# suggested: <reason>` (configure adds the marker; make sure the reason is specific). The modeler owns split, holdout, metric and evaluation: you suggest, they accept or edit and delete each marker.
 5. For `custom`, draft `eval/evaluate.py` from the context:
    - Use `eval/helpers.py`: `check(name, passed, detail)` and `result(primary, value, std=..., per_unit=..., secondary=..., checks=[...])`. The primary name must match `--primary`.
-   - Write each case as two files with the same name: what the method may see in `eval/cases/<split>/inputs/` and what only the evaluator may see (the realised answer) in `eval/cases/<split>/answers/`. Dev cases go in `eval/cases/dev/`. Optional sealed holdout cases go in `eval/cases/holdout/inputs/` and `answers/`; freeze encrypts the whole folder and deletes the plaintext. Write them only if the context justifies a holdout (for example, the most recent period).
+   - Prepare dev cases as matching files under `eval/cases/dev/inputs/` and `eval/cases/dev/answers/`. If a holdout is justified, describe the proposed selection rule and ask the modeler to prepare those private pairs under `eval/cases/holdout/inputs/` and `answers/` before freeze. Freeze encrypts the folder and deletes the plaintext.
    - The evaluator gets the split folder (`cases`) and reads both subfolders. Check `detail` strings are persisted: describe the failure ("3 cases off the goal"), never case data.
    - A failed check makes the run a crash row; on the holdout, a failed check is a counted failed read.
    - NEVER put case data in a check `detail` string. Details are persisted to `champion.json` and `memory/decisions.md`. Use names and counts only.
    - Leave `SUPERMODEL_TODO` on every part you are unsure about. Freeze refuses while any remains.
-   - In custom projects the Bash guard blocks any command that mentions "holdout", so do not run commands that name it; write holdout files with the file tools.
+   - Follow `DATA_ACCESS.md` with every tool, including file tools and notebooks.
    - The method itself goes in `modeling/methods/` as a registered `Method`; it is not part of setup unless the modeler asks.
 6. Reply with ONE summary, nothing else first:
    - the kind and why;

@@ -1,4 +1,5 @@
 # Supermodel project
+Read and follow `DATA_ACCESS.md` before opening data or delegating analysis.
 Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
 If there is no Supermodel project in this folder yet, run /init-project. To change the setup before freeze, run /setup. Don't ask setup questions.
 Task, target, metrics and split policy are in supermodel.yaml. Don't ask for them; read them.
