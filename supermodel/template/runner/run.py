@@ -97,7 +97,8 @@ def commit_inputs(exp_dir: Path, hypothesis: str) -> str:
     if bad:
         raise Refused("uncommitted changes outside experiments/, modeling/, eda/ and memory/: " + ", ".join(bad[:10]))
     rel = exp_dir.relative_to(ROOT)
-    to_add = ["modeling"] + [str(rel / f) for f in ("config.yaml", "hypothesis.md") if (exp_dir / f).exists()]
+    to_add = ["modeling"] + [str(rel / f) for f in ("config.yaml", "hypothesis.md", "protocol.yaml")
+                             if (exp_dir / f).exists()]
     git("add", "-A", "--", *to_add)
     staged = git("diff", "--cached", "--name-only").strip()
     if staged:
@@ -273,6 +274,8 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
     model = K.model_name(exp_cfg)
     results = {
         "id": eid, "experiment": exp_dir.name, "parent": exp_cfg.get("parent"), "commit": commit,
+        "hypothesis": hypothesis, "dataset": cfg.get("data") or {},
+        "methodology": manifest.get("config", {}), "frozen_files": manifest.get("files", {}),
         "eval_version": version, "model": model, "status": status,
         "metric": result, "folds": (info or {}).get("folds"), "paired_vs_best": paired,
         "delta_vs_best": d_best, "delta_vs_champion": d_champ, "best_at_run": best["id"] if best else None,

@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 import traceback
 from pathlib import Path
 
@@ -19,10 +18,10 @@ from supermodel.project_imports import project_on_path
 
 project_on_path(ROOT)
 
-import pandas as pd  # noqa: E402
 import yaml  # noqa: E402
 
 from runner import data as D  # noqa: E402
+from runner.folds import fit_folds  # noqa: E402
 
 
 def find_experiment(exp_id: str, root: Path = ROOT) -> Path:
@@ -49,26 +48,7 @@ def train_folds(exp_id: str, out_dir: Path, root: Path = ROOT) -> dict:
     exp_cfg = load_exp_config(exp_dir)
     dev = D.load_dev(root)
     plan = D.load_fold_plan(root)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    task = cfg["task"]["type"]
-    oof_parts, fold_info = [], []
-    for k, tr_mask, va_mask in D.folds(dev, plan):
-        t0 = time.time()
-        tr, va = dev[tr_mask], dev[va_mask]
-        Xtr, ytr, mtr = D.split_frame(tr, cfg)
-        Xva, _, mva = D.split_frame(va, cfg, feature_cols=list(Xtr.columns), with_target=False)
-        model = build_model(exp_cfg, cfg)
-        model.fit(Xtr, ytr, mtr)
-        pred = D.prediction_frame(model, Xva, mva, task)
-        pred.insert(1, "fold", k)
-        oof_parts.append(pred)
-        model.save(out_dir / f"fold{k}")
-        fold_info.append({"fold": k, "n_train": int(len(tr)), "n_val": int(len(va)),
-                          "best_iteration": model.best_iteration_,
-                          "inner_best_iteration": model.inner_best_iteration_,
-                          "fit_s": round(time.time() - t0, 3)})
-        print(f"fold {k}: n_train={len(tr)} n_val={len(va)} best_iteration={model.best_iteration_}", flush=True)
-    oof = pd.concat(oof_parts, ignore_index=True)
+    oof, fold_info = fit_folds(cfg, exp_cfg, dev, plan, out_dir)
     oof.to_parquet(out_dir / "oof.parquet", index=False)
     info = {"experiment": exp_dir.name, "folds": fold_info, "model": exp_cfg["estimator"]["name"]}
     (out_dir / "fold_info.json").write_text(json.dumps(info, indent=2, default=str))

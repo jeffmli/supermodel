@@ -15,7 +15,19 @@ For Codex or another agent that reads `AGENTS.md`, run `supermodel init` in a ne
 
 Then, in a new folder, run `/init-project` in Claude Code (or `supermodel init`). It creates the whole project skeleton (`data/`, `eda/`, `eval/`, `modeling/`, `experiments/`, `champion/`, `memory/`, `runner/`) with `kind: unset`; run `sudo supermodel install --project "$PWD"` once to install the managed settings and root-owned hooks. Then tell Claude what you want to build: a sentence, a doc or a data path is enough. Claude runs `/setup`, infers the kind (`supervised` or `custom`) and the configuration, marks every guess `# suggested:`, and replies with one summary. There is no interview. You review the guesses, then `supermodel freeze` and `sudo supermodel pin --reason "initial freeze"`.
 
+## Model experiments
+
+For a new model, start with `supermodel new-experiment "<hypothesis>" --expected "<effect>"`. Its experiment folder records the hypothesis and a `protocol.yaml` snapshot of the dataset and planned evaluation. Register the implementation in `modeling/` and reference it in that experiment's config. Run `supermodel backtest E###` for development or `supermodel run E###` for frozen evaluation. Each completed backtest links its actual methodology and score back to the experiment.
+
+## Inference
+
+After crowning a supervised experiment, score new rows with `supermodel predict --data new_rows.csv --out predictions.csv`. The command loads the fitted pipeline from `champion/model/`. CSV and Parquet files are supported. Supply the features listed in `champion/model/meta.json`.
+
 ## Evaluation reviews
+
+Ask your agent to “run a backtest”, or use `supermodel backtest`. It uses the latest successful backtest strategy, starting with the project's inferred evaluation settings on the first run. You can run it before freezing. Each run saves its methodology, selected dev rows or cases, scores, and a Markdown report under `experiments/backtests/`.
+
+Use `supermodel backtest --history` to list strategies. For example, `supermodel backtest E002 --set '{"split":{"n_folds":3}}' --reason "Compare three validation windows"` updates the fold count for a supervised project. Use `supermodel backtest --strategy ID` to restore an older methodology as the default after a successful run. Official champion selection and private holdout promotion retain their existing evaluation contract.
 
 To save an evaluation review, run `supermodel report E002 --title "Baseline comparison" --decision "Keep the baseline" --interpretation "..." --next-step "..."`. Each review has its own folder under `memory/reports/` with a readable `report.md` and a versioned `scores.json`. The baseline and current champion are included automatically. Use `--promotion` to include the recorded aggregate holdout result. To rerun an experiment later, retain its project Git history, frozen data and original software environment alongside the review.
 

@@ -212,6 +212,37 @@ def cmd_status(a):
     return 0
 
 
+def cmd_backtest(a):
+    from supermodel import backtest
+    try:
+        backtest.run(_root(a), a)
+    except (ValueError, KeyError, OSError) as exc:
+        print(f"Cannot run backtest: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_predict(a):
+    root = _root(a)
+    runner = root / "runner" / "predict.py"
+    if not runner.is_file():
+        print("Prediction requires a configured project with runner/predict.py (supervised projects include it).",
+              file=sys.stderr)
+        return 2
+    model = a.model.resolve() if a.model else root / "champion" / "model"
+    if not model.is_dir():
+        print(f"No saved model at {model}. Crown an experiment or supply --model DIR.", file=sys.stderr)
+        return 2
+    if a.stdin and a.out:
+        print("--stdin writes Parquet predictions to stdout; redirect stdout instead of using --out.", file=sys.stderr)
+        return 2
+    args = ["--model", str(model), "--meta-cols", a.meta_cols]
+    args.extend(["--stdin"] if a.stdin else ["--data", str(a.data.resolve())])
+    if a.out:
+        args.extend(["--out", str(a.out.resolve())])
+    return subprocess.call([sys.executable, str(runner), *args], cwd=root)
+
+
 def cmd_report(a):
     from supermodel import reports
     try:
@@ -327,6 +358,23 @@ def build_parser():
     p = sub.add_parser("run", help="run one experiment end to end (same as python runner/run.py E###)")
     p.add_argument("experiment")
     p.set_defaults(fn=cmd_run)
+
+    p = sub.add_parser("backtest", help="run a development backtest with the latest successful methodology")
+    p.add_argument("experiment", nargs="?", help="default: latest experiment or project baseline")
+    p.add_argument("--set", help="YAML/JSON mapping of changes to the latest or selected methodology")
+    p.add_argument("--reason", help="record the request or reasoning behind the evaluation design")
+    p.add_argument("--history", action="store_true", help="list past runs and their strategy IDs")
+    p.add_argument("--strategy", help="reuse or refine a previous strategy by ID")
+    p.set_defaults(fn=cmd_backtest)
+
+    p = sub.add_parser("predict", help="score new rows with the saved supervised champion")
+    inputs = p.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--data", type=Path, help="input CSV or Parquet file")
+    inputs.add_argument("--stdin", action="store_true", help="read and write Parquet via stdin/stdout")
+    p.add_argument("--out", type=Path, help="write predictions as CSV or Parquet (default: stdout)")
+    p.add_argument("--model", type=Path, help="saved model directory (default: the project's champion/model)")
+    p.add_argument("--meta-cols", default="", help="comma-separated input columns to pass as model metadata")
+    p.set_defaults(fn=cmd_predict)
 
     sub.add_parser("status", help="best vs champion, recent runs, next steps").set_defaults(fn=cmd_status)
 

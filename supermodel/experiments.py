@@ -45,6 +45,7 @@ def create(root: Path, hypothesis: str, *, parent: str | None = None, config: di
     (or the kind's baseline when there is no parent)."""
     root = Path(root)
     from supermodel import config as C
+    from supermodel import kinds
     cfg = C.parse(C.read_text(root))
     eid = next_id(root)
     if config is not None:
@@ -54,7 +55,6 @@ def create(root: Path, hypothesis: str, *, parent: str | None = None, config: di
     elif parent:
         exp_cfg = yaml.safe_load((find(root, parent) / "config.yaml").read_text())
     else:
-        from supermodel import kinds
         exp_cfg = kinds.for_config(cfg).baseline_experiment(cfg)
     exp_cfg = dict(exp_cfg)
     for k in ("simplification", "timeout_s"):
@@ -69,8 +69,18 @@ def create(root: Path, hypothesis: str, *, parent: str | None = None, config: di
     d = root / "experiments" / f"{eid}-{slug or slugify(hypothesis)}"
     d.mkdir(parents=True)
     (d / "config.yaml").write_text(yaml.safe_dump(ordered, sort_keys=False))
+    # Capture the design at creation; actual backtest selections can evolve independently.
+    protocol = {"experiment": eid, "hypothesis": ordered["hypothesis"], "expected_effect": expected_effect,
+                "dataset": cfg.get("data") or {}, "project_kind": C.kind_name(cfg),
+                "project_evaluation_at_creation": {key: cfg[key] for key in
+                    kinds.for_config(cfg).pinned_sections if key in cfg}}
+    if (root / "eval/cases/dev/inputs").is_dir():
+        protocol["dev_case_inputs"] = "eval/cases/dev/inputs"
+    (d / "protocol.yaml").write_text(yaml.safe_dump(protocol, sort_keys=False))
     (d / "hypothesis.md").write_text(
         f"# {eid}: {ordered['hypothesis']}\n\n- Parent: {ordered['parent'] or 'none (baseline)'}\n"
         f"- Expected effect: {expected_effect or 'TODO: state the expected effect before running'}\n")
-    (d / "notes.md").write_text("<!-- 2-5 lines after the run: what happened and your best guess why -->\n")
+    (d / "notes.md").write_text("Dataset and planned evaluation: [protocol.yaml](protocol.yaml).\n\n"
+                                "<!-- After running: link modeling source, runner command, actual methodology, "
+                                "scores and any weights. Summarize what happened and why. -->\n")
     return d

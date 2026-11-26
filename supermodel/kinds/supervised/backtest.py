@@ -1,0 +1,91 @@
+"""Evaluate alternative splits using the project's model and evaluator."""
+import json
+
+import pandas as pd
+
+from supermodel import config, integrity
+
+
+def defaults(cfg):
+    return {"split": cfg["split"], "metric": cfg["metric"], "through": None, "validation_from": None}
+
+
+def prepare(method, cfg):
+    from eval import metrics
+    from supermodel.kinds.supervised.config import validate_sections
+
+    method["metric"]["direction"] = metrics.resolve(method["metric"]["primary"])[1]
+    for boundary in ("through", "validation_from"):
+        if hasattr(method[boundary], "isoformat"):
+            method[boundary] = method[boundary].isoformat()
+    # The holdout reservation belongs to the project, independently of a backtest's folds.
+    check = {**cfg, **{k: method[k] for k in ("split", "metric")}}
+    check.pop("holdout", None)
+    validate_sections(check, complete=False)
+    if method["split"]["policy"] == "time" and method["validation_from"] is None:
+        missing = set(config.SPLIT_REQUIRED["time"]) - method["split"].keys()
+        if missing:
+            raise ValueError(f"Time backtest needs split settings: {', '.join(sorted(missing))}")
+
+
+def evaluate(root, scratch, cfg, method, model):
+    from eval import build_splits as bs
+    from eval.evaluate import evaluate as score
+    from runner import train
+
+    original = cfg
+    cfg = {**cfg, "split": method["split"], "metric": dict(method["metric"])}
+    source = root / "eval/splits/dev.parquet"
+    frozen = (root / "eval/manifest.json").exists()
+    if frozen:
+        dev = pd.read_parquet(source)
+    else:
+        source = root / original["data"]["source"]
+        # Reserve the project's proposed holdout before applying exploratory splits.
+        dev = bs.build(bs.load_source(source), original).dev
+    time_col = cfg["split"].get("time_col") or cfg["task"].get("time_col")
+    if method["through"] is not None:
+        if not time_col:
+            raise ValueError("A through cutoff needs a time column.")
+        dev = dev.loc[dev[time_col] <= bs.parse_time(method["through"], dev[time_col])].copy()
+    if method["validation_from"] is not None:
+        if cfg["split"]["policy"] != "time" or not time_col:
+            raise ValueError("An explicit validation period requires a time split and time column.")
+        t = dev[time_col]
+        start = bs.parse_time(method["validation_from"], t)
+        cutoff = start - bs.to_delta(cfg["split"].get("gap", 0), t)
+        prior = t[t < cutoff]
+        if prior.empty or not (t >= start).any():
+            raise ValueError("The requested period needs both earlier training rows and validation rows.")
+        train_lo = None
+        if cfg["split"].get("scheme") == "sliding":
+            train_lo = bs.ser_time(cutoff - bs.to_delta(cfg["split"]["min_train"], t))
+        dev["fold"] = (t >= start).astype(int) - 1
+        plan = dict(policy="time", time_col=time_col, n_folds=1, folds=[dict(
+            train_hi=bs.ser_time(prior.max()), train_lo=train_lo,
+            val_start_inclusive=bs.ser_time(start), val_hi=bs.ser_time(t.max()))])
+    elif cfg["split"]["policy"] == "predefined" and cfg["split"]["fold_col"] not in dev:
+        if cfg["split"] != original["split"]:
+            raise ValueError("Requested predefined fold column is unavailable on development rows.")
+        plan = {"policy": "predefined", "n_folds": int(dev["fold"].max()) + 1}
+    else:
+        dev["fold"], plan = bs.assign_folds(dev, cfg)
+    if cfg["split"]["policy"] == "predefined":
+        dev = dev.drop(columns=[cfg["split"]["fold_col"]], errors="ignore") if cfg["split"]["fold_col"] != "fold" else dev
+    dest = scratch / "eval/splits"
+    dest.mkdir(parents=True)
+    dev.to_parquet(dest / "dev.parquet", index=False)
+    (dest / "folds.json").write_text(json.dumps(plan))
+    classes = (sorted(dev[cfg["task"]["target"]].dropna().unique().tolist())
+               if cfg["task"]["type"] == "classification" else None)
+    manifest = dict(eval_version="development", config=cfg, meta_columns=config.meta_columns(cfg), classes=classes)
+    (dest.parent / "manifest.json").write_text(json.dumps(manifest))
+    if hasattr(train, "fit_folds"):
+        fit_folds = train.fit_folds
+    else:
+        # Older scaffold: use the packaged runner without replacing project files.
+        from supermodel.kinds.supervised.template.runner.folds import fit_folds
+    predictions, folds = fit_folds(cfg, model, dev, plan)
+    result = score(predictions, root=scratch)
+    return result, dict(data_sha256=integrity.sha256_file(source), frozen_dev=frozen, fold_plan=plan,
+                        folds=folds, membership=dev[["row_id", "fold"]].values.tolist())

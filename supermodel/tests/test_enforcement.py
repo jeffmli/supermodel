@@ -105,10 +105,11 @@ def test_legacy_pin_without_kind_file_verifies(tampered, monkeypatch):
     root = tampered.root
     original = integrity.pin_path(root).read_text()  # the copy shares the real project's pin
     pin = json.loads(original)
-    kind_file = root / "runner" / "kind.py"
-    kind_file.chmod(0o644)
-    kind_file.unlink()
-    pin["hashes"]["files"].pop("runner/kind.py")
+    # Neither module was shipped with the historical scaffold.
+    for rel in ("runner/kind.py", "runner/folds.py"):
+        (root / rel).chmod(0o644)
+        (root / rel).unlink()
+        pin["hashes"]["files"].pop(rel)
     # exactly what a pin from before this change listed under runner/
     assert {k for k in pin["hashes"]["files"] if k.startswith("runner/")} == {
         "runner/run.py", "runner/ledger.py", "runner/data.py"}

@@ -1,4 +1,6 @@
 # Supermodel project (custom)
+For new model requests, follow the model-development checklist in AGENTS.md: log the hypothesis, dataset and evaluation design in an E### experiment first, register the implementation under modeling/, then run that experiment through the runner and link its evidence.
+For a backtest, use `supermodel backtest`. Follow the project's backtest command guide when present. Apply the modeler's request, otherwise reuse the latest strategy or infer the first one from project configuration. No pin is needed for a development backtest.
 Read and follow `DATA_ACCESS.md` before opening data or delegating analysis.
 Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
 Scoring settings (primary, direction, secondary) are in supermodel.yaml under `evaluation`. Don't ask for them; read them.

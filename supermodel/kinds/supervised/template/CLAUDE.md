@@ -1,4 +1,6 @@
 # Supermodel project
+For new model requests, follow the model-development checklist in AGENTS.md: log the hypothesis, dataset and evaluation design in an E### experiment first, register the implementation under modeling/, then run that experiment through the runner and link its evidence.
+For a backtest, use `supermodel backtest`. Follow the project's backtest command guide when present. Apply the modeler's request, otherwise reuse the latest strategy or infer the first one from project configuration. No pin is needed for a development backtest.
 Read and follow `DATA_ACCESS.md` before opening data or delegating analysis.
 Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
 If there is no Supermodel project in this folder yet, run /init-project. To change the setup before freeze, run /setup. Don't ask setup questions.
@@ -25,7 +27,7 @@ End sessions with /wrap-up.
 | "Try LightGBM instead" | `/new-experiment` with the same steps, new estimator |
 | "Build a two-stage model" | New family in modeling/model_classes/ (with a test), then an experiment that uses it |
 | "Run E014 again with seed 7" | `/new-experiment` with E014 as parent, changing only `seed` |
-| "Score this new file with the champion" | `python runner/predict.py --model champion/model --data <file> --out <file>` |
+| "Score this new file with the champion" | `supermodel predict --data <file> --out <file>` |
 | "How are we doing?", "what's best?" | `/status` (no new runs) |
 | "Make E014 the champion" | Summarize the case, then tell the modeler: `supermodel crown E014 --reason "..."` |
 | "Is this good enough to ship?" | Tell the modeler: `supermodel promote` (scores the current champion once on the holdout) |
