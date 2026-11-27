@@ -24,7 +24,12 @@ def load_dev(root: Path = ROOT) -> pd.DataFrame:
 
 
 def load_fold_plan(root: Path = ROOT) -> dict:
-    return json.loads((root / "eval" / "splits" / "folds.json").read_text())
+    """The fold plan; with a membership table (folds.parquet) it is attached as plan["_membership"]."""
+    plan = json.loads((root / "eval" / "splits" / "folds.json").read_text())
+    mem = root / "eval" / "splits" / "folds.parquet"
+    if mem.exists():
+        plan["_membership"] = pd.read_parquet(mem)
+    return plan
 
 
 def split_frame(df: pd.DataFrame, cfg: dict, feature_cols: list[str] | None = None, with_target: bool = True):
@@ -50,11 +55,15 @@ def split_frame(df: pd.DataFrame, cfg: dict, feature_cols: list[str] | None = No
 
 
 def folds(dev: pd.DataFrame, plan: dict):
-    """Yield (k, train_mask, val_mask) for each fold, honoring time gaps."""
+    """Yield (k, train_mask, val_mask) for each fold from the membership table (the one fold model)."""
     import importlib
     bs = importlib.import_module("eval.build_splits")
     for k in range(plan["n_folds"]):
-        yield k, bs.training_mask(dev, plan, k), (dev["fold"] == k).to_numpy()
+        if "_membership" in plan:
+            tr, va = bs.fold_masks(dev, plan, k)
+        else:  # frozen before the membership table existed
+            tr, va = bs.training_mask(dev, plan, k), (dev["fold"] == k).to_numpy()
+        yield k, tr, va
 
 
 def inner_split_spec(cfg: dict, seed: int = 0):

@@ -2,20 +2,23 @@
 For new model requests, follow the model-development checklist in AGENTS.md: log the hypothesis, dataset and evaluation design in an E### experiment first, register the implementation under modeling/, then run that experiment through the runner and link its evidence.
 For a backtest, use `supermodel backtest`. Follow the project's backtest command guide when present. Apply the modeler's request, otherwise reuse the latest strategy or infer the first one from project configuration. No pin is needed for a development backtest.
 Read and follow `DATA_ACCESS.md` before opening data or delegating analysis.
-EDA always goes in eda/ through `supermodel eda "<question>"` (/eda); no analysis scripts, notebooks or plots elsewhere.
+EDA worth keeping goes in eda/ through `supermodel eda "<question>"` (/eda). Quick one-off checks (a count, dtypes, a value range) can run inline; anything with a plot or worth rereading becomes a notebook.
 Models start from the templates: reuse registered components by config; new code copies the nearest template in modeling/ into a newly registered, tested component.
 Plans go in docs/plans/, notes to remember across sessions in docs/notes/ (see docs/CLAUDE.md).
+Throwaway scripts and custom workspace helpers go in utils/ (see utils/CLAUDE.md); notebooks and models may import them.
+The project has its own .venv; `supermodel` uses it automatically. After adding a package to `dependencies:` in supermodel.yaml, run `supermodel env`. Open a notebook for the modeler with `supermodel notebook eda/<file>.py`.
 Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
 If there is no Supermodel project in this folder yet, run /init-project. To change the setup before freeze, run /setup. Don't ask setup questions.
 Task, target, metrics and split policy are in supermodel.yaml. Don't ask for them; read them.
-Never write the split, holdout or metric sections. Suggest; the modeler decides.
+Folds can be made many ways; every fold set passes the same leakage checks before freeze. `split.folds`: window (`size: 364d`), rows (`size: 5000` or `0.15`), period (`column: season`), cutoffs (explicit dates), group, random, column (external folds) or custom (`function: eval.<module>:<fn>`, frozen with eval/). Combine with `order_by` (train only on the past), `keep_apart` (no entity in train and validation), `gap` (`7d`, `{rows: n}`, `{periods: n}`), `train_window` (sliding), `stratify`, `repeats`, `on_degenerate` (error, drop, merge). `holdout.by` takes the same blocks. Legacy `split.policy` keys still work. Preview with `supermodel splits [--set '<yaml>']` (fold table, nothing frozen); `supermodel splits --suggest` proposes splits from the data's shape, each already built and checked. Leave out what has a sensible default.
+Edit supermodel.yaml whenever the modeler asks. Low-risk edits (comments, data, run, dependencies, values the modeler dictated) just make, then report what changed. Risky edits need a yes first: show the exact change (each field, old -> new) for any value the modeler didn't dictate in the evaluation design (task, split, holdout, metric, keep_rule, promote, evaluation, kind). Values the modeler dictates or confirms need no `# suggested:` marker; values you propose keep one. After freeze, changing those pinned sections is an override: do it only when the modeler asks, warn that runs stay blocked until they run `sudo supermodel unfreeze --reason "..."` then `supermodel freeze`, and Claude Code will ask them to approve the edit.
 Route requests with the routing table below. Don't ask the user which folder or command to use.
 The unit of work is a model class (steps + estimator) in modeling/. Train, predict and score it only via runner/.
 New preprocessing/features -> modeling/steps/, new algorithms -> modeling/estimators/,
 new structure -> modeling/model_classes/. experiments/ holds config and results only. Never write Python there.
 Never compute metrics yourself; runner/run.py scores with eval/evaluate.py.
 Never pass validation rows to fit, including for early stopping.
-Freeze, pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
+Before the modeler freezes, run `supermodel freeze` yourself: without a terminal it runs every freeze check and writes nothing, so fix what it reports first. Add `--accept-suggestions` only after the modeler confirms the suggested values in chat. The final `supermodel freeze` (holdout passphrase, sudo), pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
 A result within metric_sd is inconclusive, not an improvement. Say so plainly.
 End sessions with /wrap-up.
 
@@ -25,7 +28,7 @@ End sessions with /wrap-up.
 | "Set this up for the churn data", or opening Claude in a folder with no Supermodel project | `/init-project` for a blank project, then `/setup`: infers the configuration from the context, profiles the schema, writes the brief, suggests split/holdout/metric for the modeler to confirm |
 | "The target definition changed", "we learned the predictions are made weekly" | `/brief`: update memory/brief.md, log a decision, flag conflicts with the frozen eval |
 | "Look at X", "why is Y missing so often?" | `/eda <question>`: new notebook from the template, dev data only (schema-only before freeze) |
-| "Lock in the splits" | `supermodel check`; if complete, tell the modeler to run `supermodel freeze` (it confirms the suggestions, freezes and pins in one go) |
+| "Lock in the splits" | `supermodel freeze` (add `--accept-suggestions` if the modeler confirmed them in chat): checks only; fix what it reports, then tell the modeler to run `supermodel freeze` in their terminal (passphrase, then one sudo prompt to install and pin) |
 | "Try target encoding instead of one-hot" | `/new-experiment` with the same model class and estimator, new steps list; add the step to modeling/steps/ (with a test) if missing |
 | "Try LightGBM instead" | `/new-experiment` with the same steps, new estimator |
 | "Build a two-stage model" | New family in modeling/model_classes/ (with a test), then an experiment that uses it |

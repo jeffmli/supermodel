@@ -80,9 +80,9 @@ def suggest(prof: dict, task_type: str, *, target: str, entity_col: str | None =
     n_classes = n_classes or (prof.get("target") or {}).get("n_unique")
     if task_type == "forecasting" or (task_type != "ranking" and time_col):
         return {
-            "split": ({"policy": "time", "time_col": tcol, "scheme": "expanding", "n_folds": 3,
-                       "val_window": "90d", "gap": "7d", "min_train": "365d"},
-                      "time order matters: train on the past, validate on later windows, with a gap as embargo"),
+            "split": ({"policy": "time", "time_col": tcol, "n_folds": 3, "val_window": "90d", "gap": "7d"},
+                      "time order matters: train on the past, validate on later windows, with a gap as embargo "
+                      "(val_size or period_col size folds by rows or season instead)"),
             "holdout": ({"method": "last_window", "window": "90d"}, "time splits need the most recent window held out"),
             "metric": ({"primary": "wape", "aggregation": "fold_mean", "direction": "lower", "secondary": ["mase", "bias"]},
                        "WAPE is scale-free and robust to zeros; MASE compares with a naive forecast"),

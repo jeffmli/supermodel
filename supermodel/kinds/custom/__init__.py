@@ -37,6 +37,9 @@ class CustomKind(Kind):
     def freeze(self, root: Path, cfg: dict) -> int:
         return _k().freeze(root, cfg)
 
+    def freeze_check(self, root: Path, cfg: dict) -> int:
+        return _k().freeze_check(root, cfg)
+
     def unfreeze(self, root: Path) -> None:
         _k().unfreeze(root)
 

@@ -23,9 +23,10 @@ def prepare(method, cfg):
     check.pop("holdout", None)
     validate_sections(check, complete=False)
     if method["split"]["policy"] == "time" and method["validation_from"] is None:
-        missing = set(config.SPLIT_REQUIRED["time"]) - method["split"].keys()
-        if missing:
-            raise ValueError(f"Time backtest needs split settings: {', '.join(sorted(missing))}")
+        sp = method["split"]
+        if not sp.get("time_col") or not any(sp.get(k) is not None for k in config.TIME_FOLD_BY):
+            raise ValueError("A time backtest needs split.time_col and one of val_window, val_size or period_col "
+                             "(or a validation_from date).")
 
 
 def evaluate(root, scratch, cfg, method, model):
@@ -81,7 +82,9 @@ def evaluate(root, scratch, cfg, method, model):
     dest = scratch / "eval/splits"
     dest.mkdir(parents=True)
     dev.to_parquet(dest / "dev.parquet", index=False)
-    (dest / "folds.json").write_text(json.dumps(plan))
+    (dest / "folds.json").write_text(json.dumps({k: v for k, v in plan.items() if k != "_membership"}, default=str))
+    if "_membership" in plan:
+        plan["_membership"].to_parquet(dest / "folds.parquet", index=False)
     classes = (sorted(dev[cfg["task"]["target"]].dropna().unique().tolist())
                if cfg["task"]["type"] == "classification" else None)
     manifest = dict(eval_version="development", config=cfg, meta_columns=config.meta_columns(cfg), classes=classes)
@@ -93,5 +96,6 @@ def evaluate(root, scratch, cfg, method, model):
         from supermodel.kinds.supervised.template.runner.folds import fit_folds
     predictions, folds = fit_folds(cfg, model, dev, plan)
     result = score(predictions, root=scratch)
+    plan = {k: v for k, v in plan.items() if k != "_membership"}
     return result, dict(data_sha256=integrity.sha256_file(source), frozen_dev=frozen, fold_plan=plan,
                         folds=folds, membership=dev[["row_id", "fold"]].values.tolist())

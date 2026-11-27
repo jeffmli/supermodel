@@ -131,24 +131,78 @@ def confirm_suggestions(root: Path) -> bool:
         return False
 
 
-def freeze(root: Path) -> int:
+def _refresh(root: Path) -> None:
+    from supermodel import scaffold
+    changed = scaffold.refresh_engine_files(root)
+    if changed:
+        print("Updated to the installed supermodel version (unedited files only): " + ", ".join(changed))
+
+
+def accept_all_suggestions(root: Path, how: str) -> list[str]:
+    """Remove every `# suggested:` marker (the modeler confirmed the values) and log it."""
+    path = root / "supermodel.yaml"
+    text = path.read_text()
+    sections = list(dict.fromkeys(s for s, _ in _suggestions(text)))
+    if sections:
+        new = _strip_markers(text)
+        C.validate(C.parse(new), complete=True)
+        path.write_text(new)
+        log_decision(root, "Confirmed suggested evaluation settings", f"{how}: " + ", ".join(sections) + ".")
+    return sections
+
+
+def freeze_check(root: Path, accept_suggestions: bool) -> int:
+    """The agent's freeze: everything that can fail, nothing that needs the modeler's secrets."""
+    if (root / "eval" / "manifest.json").exists():
+        print("eval/ is already frozen. To change it, the modeler runs `sudo supermodel unfreeze --reason ...`.",
+              file=sys.stderr)
+        return 2
+    try:
+        if accept_suggestions:
+            accepted = accept_all_suggestions(root, "Confirmed by the modeler in chat; the agent ran "
+                                                    "`supermodel freeze --accept-suggestions`")
+            if accepted:
+                print(f"Accepted the suggested {', '.join(accepted)} (markers removed, logged to memory/decisions.md).")
+        cfg = C.validate_for_freeze(root)
+    except C.ConfigError as exc:
+        print(f"freeze refused: {exc}\nConfirm these values with the modeler, then re-run "
+              "`supermodel freeze --accept-suggestions`.", file=sys.stderr)
+        return 2
+    _refresh(root)
+    rc = kinds.for_config(cfg).freeze_check(root, cfg)
+    if rc:
+        return rc
+    print("\nReady to freeze: every check passed and nothing was frozen. The holdout passphrase and sudo must "
+          "come from the modeler, so the last step is theirs, in their own terminal:\n  supermodel freeze\n"
+          "It asks them to type 'freeze', set the holdout passphrase, then sudo once to install the guards and pin.")
+    return 0
+
+
+def freeze(root: Path, accept_suggestions: bool = False) -> int:
+    """In a terminal: confirm suggestions, freeze, install-if-needed and pin. Without one (the
+    agent's Bash tool): run every check freeze runs and stop before the secrets, so the
+    modeler's own run only asks for 'freeze', the holdout passphrase and sudo."""
     root = Path(root)
     try:  # a broken or incomplete config is reported first, terminal or not
         C.validate(C.parse(_strip_markers(C.read_text(root))), complete=True)
     except C.ConfigError as exc:
         print(f"freeze refused: {exc}", file=sys.stderr)
         return 2
-    require_terminal("freeze")
+    if not sys.stdin.isatty():
+        return freeze_check(root, accept_suggestions)
     if (root / "eval" / "manifest.json").exists():
         print("eval/ is already frozen. To change it, run `sudo supermodel unfreeze --reason ...` first.", file=sys.stderr)
         return 2
     try:
+        if accept_suggestions:
+            accept_all_suggestions(root, "Accepted at freeze (--accept-suggestions)")
         if not confirm_suggestions(root):
             return 1
         cfg = C.validate_for_freeze(root)
     except C.ConfigError as exc:
         print(f"freeze refused: {exc}", file=sys.stderr)
         return 2
+    _refresh(root)
     rc = kinds.for_config(cfg).freeze(root, cfg)
     if rc != 0:
         return rc
@@ -216,7 +270,8 @@ def pin(root: Path, reason: str, *, log: bool = True) -> int:
 def repin_command(root: Path, reason: str) -> list[str]:
     """The root-run pin command. `-I` keeps the cwd, PYTHON* variables and user site-packages off
     sys.path, so an agent-written `supermodel/` package in the project never runs as root."""
-    return ["sudo", sys.executable, "-I", "-m", "supermodel.cli", "--root", str(Path(root).resolve()),
+    from supermodel import venv
+    return ["sudo", venv.trusted_python(root), "-I", "-m", "supermodel.cli", "--root", str(Path(root).resolve()),
             "pin", "--reason", reason]
 
 

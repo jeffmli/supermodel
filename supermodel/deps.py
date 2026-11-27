@@ -62,4 +62,5 @@ def refusal(cfg: dict) -> str | None:
     if not gone:
         return None
     return ("project dependencies from supermodel.yaml are not installed in the Python that runs supermodel "
-            f"({sys.executable}): {', '.join(gone)}\nInstall them with:\n  {install_command(gone)}")
+            f"({sys.executable}): {', '.join(gone)}\nInstall them with `supermodel env` (installs every declared "
+            f"dependency into the project's .venv), or:\n  {install_command(gone)}")

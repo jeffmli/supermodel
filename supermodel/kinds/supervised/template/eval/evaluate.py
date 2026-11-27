@@ -2,7 +2,8 @@
 
     evaluate(predictions, split="dev") -> dict
 
-Predictions are a DataFrame keyed by row_id (plus the fold column for dev) with
+Predictions are a DataFrame keyed by row_id (plus the fold column for dev: a row that validates in
+several folds, as in repeated CV, has one prediction per fold) with
   * binary classification: `pred` = probability of the positive class
   * multiclass: `proba__<class>` columns in the manifest's fixed class order
   * everything else: `pred`
@@ -38,6 +39,18 @@ def load_dev_truth(root: Path | None = None) -> pd.DataFrame:
     return pd.read_parquet(root / "eval" / "splits" / "dev.parquet")
 
 
+def load_validation_pairs(dev: pd.DataFrame, root: Path | None = None) -> pd.DataFrame:
+    """(row_id, fold) for every validation row of every fold, from the membership table when there is one."""
+    root = Path(root) if root else EVAL_DIR.parent
+    mem_path = root / "eval" / "splits" / "folds.parquet"
+    if not mem_path.exists():
+        return dev.loc[dev["fold"] >= 0, ["row_id", "fold"]]
+    mem = pd.read_parquet(mem_path)
+    parts = [pd.DataFrame({"row_id": mem.loc[mem[c] == 2, "row_id"].to_numpy(), "fold": int(c[1:])})
+             for c in mem.columns if c != "row_id"]
+    return pd.concat(parts, ignore_index=True)
+
+
 def _pred_columns(manifest: dict) -> list[str]:
     classes = manifest.get("classes")
     if manifest["config"]["task"]["type"] == "classification" and classes and len(classes) > 2:
@@ -50,13 +63,17 @@ def validate_predictions(pred: pd.DataFrame, truth: pd.DataFrame, manifest: dict
         raise PredictionError("predictions must be a pandas DataFrame")
     if "row_id" not in pred.columns:
         raise PredictionError("predictions have no row_id column")
-    if pred["row_id"].duplicated().any():
-        raise PredictionError(f"{int(pred['row_id'].duplicated().sum())} duplicate row_id values in predictions")
-    expected = set(truth["row_id"].tolist())
-    got = set(pred["row_id"].tolist())
+    key = ["row_id", "fold"] if split == "dev" else ["row_id"]
+    if split == "dev" and "fold" not in pred.columns:
+        raise PredictionError("dev predictions need the fold column")
+    if pred.duplicated(key).any():
+        raise PredictionError(f"{int(pred.duplicated(key).sum())} duplicate {'/'.join(key)} values in predictions")
+    expected = set(map(tuple, truth[key].to_numpy().tolist()))
+    got = set(map(tuple, pred[key].to_numpy().tolist()))
     if got != expected:
-        raise PredictionError(
-            f"row_id values do not match the {split} split: {len(expected - got)} missing, {len(got - expected)} unexpected")
+        what = "(row_id, fold) pairs" if split == "dev" else "row_id values"
+        raise PredictionError(f"{what} do not match the {split} split's frozen fold assignment: "
+                              f"{len(expected - got)} missing, {len(got - expected)} unexpected")
     cols = _pred_columns(manifest)
     missing = [c for c in cols if c not in pred.columns]
     if missing:
@@ -73,13 +90,7 @@ def validate_predictions(pred: pd.DataFrame, truth: pd.DataFrame, manifest: dict
             raise PredictionError("probabilities must lie in [0, 1]")
         if len(cols) > 1 and not np.allclose(vals.sum(axis=1), 1.0, atol=1e-6):
             raise PredictionError("multiclass probabilities must sum to 1 per row")
-    merged = truth.merge(pred, on="row_id", how="left", suffixes=("", "_pred"))
-    if split == "dev":
-        if "fold" not in pred.columns:
-            raise PredictionError("dev predictions need the fold column")
-        if (merged["fold"] != merged["fold_pred"]).any():
-            raise PredictionError("prediction fold column does not match the frozen fold assignment")
-    return merged
+    return truth.merge(pred, on=key, how="left", suffixes=("", "_pred"))
 
 
 def _score(name: str, df: pd.DataFrame, manifest: dict) -> float:
@@ -129,8 +140,9 @@ def evaluate(predictions: pd.DataFrame, split: str = "dev", y_true: pd.DataFrame
     cfg = manifest["config"]
     if split == "dev":
         dev = load_dev_truth(root)
-        keep = ["row_id", "fold", cfg["task"]["target"]] + [c for c in manifest["meta_columns"] if c in dev.columns and c != "row_id"]
-        truth = dev.loc[dev["fold"] >= 0, list(dict.fromkeys(keep))]
+        keep = ["row_id", cfg["task"]["target"]] + [c for c in manifest["meta_columns"]
+                                                     if c in dev.columns and c not in ("row_id", "fold")]
+        truth = load_validation_pairs(dev, root).merge(dev[list(dict.fromkeys(keep))], on="row_id", how="left")
     elif split == "holdout":
         if y_true is None:
             raise PredictionError("holdout scoring needs y_true (only `supermodel promote` holds it)")

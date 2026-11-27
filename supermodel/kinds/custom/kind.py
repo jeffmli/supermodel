@@ -274,7 +274,8 @@ def _extract(blob: bytes, dest: Path, only: str | None = None) -> None:
         tf.extractall(dest, members=members)
 
 
-def freeze(root: Path, cfg: dict) -> int:
+def freeze_check(root: Path, cfg: dict) -> int:
+    """Everything before the confirmation prompt; prints the summary, writes nothing."""
     root = Path(root)
     blockers = freeze_blockers(root)
     if blockers:
@@ -296,6 +297,18 @@ def freeze(root: Path, cfg: dict) -> int:
     if holdout_dir.is_dir() and sealed.exists():
         print(f"The sealed holdout ({SEALED}) will be replaced by the cases in {HOLDOUT_DIR}/.")
     print("evaluation: " + json.dumps(cfg["evaluation"], indent=2))
+    return 0
+
+
+def freeze(root: Path, cfg: dict) -> int:
+    root = Path(root)
+    rc = freeze_check(root, cfg)
+    if rc:
+        return rc
+    holdout_dir, sealed = root / HOLDOUT_DIR, root / SEALED
+    has_holdout = holdout_dir.is_dir() or sealed.exists()
+    n_dev = _count_cases(root / DEV_DIR)
+    n_hold = _count_cases(holdout_dir) if holdout_dir.is_dir() else (None if sealed.exists() else 0)
     ans = input("Review the summary above. Type 'freeze' to freeze the evaluation design: ").strip()
     if ans != "freeze":
         print("Not frozen.")

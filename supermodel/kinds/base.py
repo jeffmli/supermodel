@@ -2,6 +2,7 @@
 overrides it; the engine core (scaffold, modeler, experiments, memory) calls only these."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 
@@ -67,6 +68,14 @@ class Kind:
 
     def check_promote(self, root: Path, champion: dict) -> None:
         """Refuse a promote before the passphrase is asked (raise PromoteUnavailable). Optional."""
+
+    def freeze_check(self, root: Path, cfg: dict) -> int:
+        """Non-interactive: everything freeze does before asking for 'freeze' and the passphrase
+        (build and check the evaluation, print its summary), writing nothing. Exit code."""
+        blockers = self.freeze_blockers(root)
+        for b in blockers:
+            print(f"freeze refused: {b}", file=sys.stderr)
+        return 2 if blockers else 0
 
     def freeze_blockers(self, root: Path) -> list[str]:
         """Why the project is not ready to freeze beyond the config (unfinished files, missing

@@ -21,18 +21,22 @@ PINNED_SECTIONS = ("task", "split", "holdout", "metric", "keep_rule", "promote")
 # Pinned for every kind; each kind adds its own `pinned_sections`.
 CORE_PINNED_SECTIONS = ("kind", "keep_rule", "promote")
 TOP_LEVEL = ("project", "kind", "evaluation", "task", "data", "split", "holdout", "metric", "keep_rule", "promote", "run",
-             "dependencies")
+             "dependencies", "notes")
 SUGGESTED_MARKER = "# suggested:"
 
 # Required split fields per policy (the spec's table). No defaults are ever filled in.
+# Fields with no sensible default; everything else is filled by the kind's apply_defaults
+# (n_folds 5, seed 42, stratify on the target, expanding time folds with no gap, ...).
 SPLIT_REQUIRED = {
-    "random": ["n_folds", "seed"],
-    "stratified": ["n_folds", "seed", "stratify_col"],
-    "group": ["n_folds", "group_col"],
-    "stratified_group": ["n_folds", "seed", "group_col", "stratify_col"],
-    "time": ["time_col", "scheme", "n_folds", "val_window", "gap", "min_train"],
+    "random": [],
+    "stratified": [],
+    "group": ["group_col"],
+    "stratified_group": ["group_col"],
+    "time": ["time_col"],  # plus one of TIME_FOLD_BY's keys
     "predefined": ["fold_col"],
 }
+# How time folds are sized: a date window, a row count/fraction, or one fold per period (e.g. season).
+TIME_FOLD_BY = {"val_window": "window", "val_size": "rows", "period_col": "period"}
 GROUP_POLICIES = ("group", "stratified_group")
 
 # Metric name -> direction. Ranking metrics take an @k suffix.
@@ -152,6 +156,11 @@ def validate(cfg: dict, *, complete: bool) -> dict:
         _known_keys(data, "data", {"source", "format"})
         _check(isinstance(data.get("source"), str), "data.source", "required string")
 
+    if complete and kname != "unset":  # defaults the modeler can override; they're shown at freeze
+        if cfg.get("keep_rule") is None:
+            cfg["keep_rule"] = {"k": 1.0}
+        if kname != "custom" and cfg.get("promote") is None:
+            cfg["promote"] = {"tolerance": 0.0, "max_holdout_reads": 5}
     keep = _section(cfg, "keep_rule", complete)
     if keep is not None:
         _known_keys(keep, "keep_rule", {"k", "min_sd"})

@@ -83,6 +83,9 @@ def cmd_init(a):
         print(str(exc), file=sys.stderr)
         return 2
     _install_user_commands()
+    if not a.no_venv and not paths.test_mode():
+        from supermodel import venv
+        venv.ensure(root)  # a failure here never fails init; `supermodel env` retries
     if a.kind is None and not opts:
         if a.name:
             print(f"Created {root.resolve()}. Next: cd {shlex.quote(a.name)}")
@@ -135,8 +138,9 @@ def cmd_check(a):
         return 1
     pending = list(dict.fromkeys(s for s, _ in _suggestions(text)))
     confirm = (f" It will show the suggested {', '.join(pending)} for them to accept or edit." if pending else "")
-    print("supermodel.yaml is complete. The modeler runs `supermodel freeze` in their terminal; it freezes, "
-          "installs the guards if needed and pins, with one sudo prompt." + confirm)
+    print("supermodel.yaml is complete. `supermodel freeze` without a terminal runs every freeze check; the "
+          "modeler's own `supermodel freeze` freezes, installs the guards if needed and pins, with one sudo prompt."
+          + confirm)
     return 0
 
 
@@ -170,7 +174,7 @@ def cmd_verify(a):
 
 def cmd_freeze(a):
     from supermodel import modeler
-    return modeler.freeze(_root(a))
+    return modeler.freeze(_root(a), accept_suggestions=a.accept_suggestions)
 
 
 def cmd_pin(a):
@@ -248,9 +252,46 @@ def cmd_run(a):
 
 
 def cmd_status(a):
-    from supermodel import memory
-    print(memory.status(_root(a)))
+    from supermodel import memory, splits
+    root = _root(a)
+    print(memory.status(root))
+    for w in splits.drift_for_status(root):
+        print(f"drift: {w}")
     return 0
+
+
+def cmd_env(a):
+    from supermodel import venv
+    return venv.ensure(_root(a), recreate=a.recreate)
+
+
+def cmd_notebook(a):
+    from supermodel import venv
+    root = _root(a)
+    py = venv.python(root) if venv.python(root).exists() else Path(sys.executable)
+    path = Path(a.path)
+    if not path.exists():
+        print(f"{path} does not exist; create one with `supermodel eda \"<question>\"`.", file=sys.stderr)
+        return 2
+    return subprocess.call([str(py), "-m", "marimo", "edit", str(path)], cwd=root)
+
+
+def cmd_splits(a):
+    import yaml
+
+    from supermodel import config as C
+    from supermodel import splits
+    root = _root(a)
+    try:
+        if a.suggest:
+            return splits.print_suggestions(root)
+        changes = yaml.safe_load(a.set) if a.set else None
+        if changes is not None and not isinstance(changes, dict):
+            raise ValueError("--set takes a mapping with split and/or holdout")
+        return splits.preview(root, changes)
+    except (C.ConfigError, ValueError, OSError) as exc:
+        print(f"Cannot preview splits: {exc}", file=sys.stderr)
+        return 2
 
 
 def cmd_backtest(a):
@@ -349,6 +390,7 @@ def build_parser():
     _add_kind_flags(p)
     p.add_argument("--kind", choices=kinds.NAMES)
     p.add_argument("--project-id")
+    p.add_argument("--no-venv", action="store_true", help="don't create the project's .venv (`supermodel env` later)")
     p.set_defaults(fn=cmd_init)
 
     p = sub.add_parser("configure", help="set the project's kind and config (run by /setup; repeatable until freeze)")
@@ -365,7 +407,11 @@ def build_parser():
 
     sub.add_parser("check", help="is supermodel.yaml complete enough to freeze?").set_defaults(fn=cmd_check)
     sub.add_parser("verify", help="verify the pin and manifest").set_defaults(fn=cmd_verify)
-    sub.add_parser("freeze", help="[modeler] build splits, confirm, encrypt holdout").set_defaults(fn=cmd_freeze)
+    f = sub.add_parser("freeze", help="build splits, confirm, encrypt holdout (without a terminal: check only, "
+                                      "writes nothing)")
+    f.add_argument("--accept-suggestions", action="store_true",
+                   help="accept every `# suggested:` value (the modeler confirmed them)")
+    f.set_defaults(fn=cmd_freeze)
 
     p = sub.add_parser("pin", help="[modeler, sudo] write the root-owned pin file")
     p.add_argument("--reason", required=True)
@@ -428,6 +474,18 @@ def build_parser():
     p.set_defaults(fn=cmd_predict)
 
     sub.add_parser("status", help="best vs champion, recent runs, next steps").set_defaults(fn=cmd_status)
+    p = sub.add_parser("env", help="create or repair the project's .venv (supermodel, marimo, ipykernel, "
+                                   "declared dependencies); re-run after adding dependencies")
+    p.add_argument("--recreate", action="store_true", help="delete and rebuild .venv")
+    p.set_defaults(fn=cmd_env)
+    p = sub.add_parser("notebook", help="open an EDA notebook in the project's environment (marimo edit)")
+    p.add_argument("path")
+    p.set_defaults(fn=cmd_notebook)
+    p = sub.add_parser("splits", help="preview the folds (fold table) without freezing; --suggest proposes splits "
+                                      "from the data's shape, each test-built")
+    p.add_argument("--set", help="try split/holdout changes without editing supermodel.yaml, as YAML or JSON")
+    p.add_argument("--suggest", action="store_true", help="propose splits from the data's shape")
+    p.set_defaults(fn=cmd_splits)
     sub.add_parser("deps", help="check the dependencies declared in supermodel.yaml; print the install command"
                    ).set_defaults(fn=cmd_deps)
 
@@ -461,6 +519,8 @@ def main(argv=None):
     if argv[:1] == ["selftest"]:  # pass everything after `selftest` straight to pytest
         tests = paths.PACKAGE_DIR / "tests"
         return subprocess.call([sys.executable, "-m", "pytest", str(tests), "-q", *argv[1:]])
+    from supermodel import venv
+    venv.maybe_reexec(argv)  # inside a project, run with its .venv (no activation needed)
     a = build_parser().parse_args(argv)
     return a.fn(a) or 0
 

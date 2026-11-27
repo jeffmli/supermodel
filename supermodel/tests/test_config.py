@@ -37,9 +37,8 @@ def test_valid_config_passes():
 
 
 @pytest.mark.parametrize("policy,field", [
-    ("random", "n_folds"), ("random", "seed"), ("stratified", "stratify_col"), ("group", "group_col"),
-    ("stratified_group", "seed"), ("time", "scheme"), ("time", "val_window"), ("time", "gap"),
-    ("time", "min_train"), ("predefined", "fold_col"),
+    ("group", "group_col"), ("stratified_group", "group_col"), ("time", "val_window"), ("time", "time_col"),
+    ("predefined", "fold_col"),
 ])
 def test_missing_required_split_field_is_named(policy, field):
     full = {"random": {"n_folds": 5, "seed": 1}, "stratified": {"n_folds": 5, "seed": 1, "stratify_col": "y"},
@@ -59,9 +58,9 @@ def test_missing_required_split_field_is_named(policy, field):
 @pytest.mark.parametrize("patch,field", [
     ({"metric": None}, "metric"), ({"metric__primary": None}, "metric.primary"),
     ({"metric__direction": "lower"}, "metric.direction"), ({"metric__primary": "accuracyy"}, "metric.primary"),
-    ({"holdout__frac": None}, "holdout.frac"), ({"holdout__method": "random"}, "holdout.method"),
+    ({"holdout__frac": 0}, "holdout.frac"), ({"holdout__method": "random"}, "holdout.method"),
     ({"split__n_folds": "5"}, "split.n_folds"), ({"holdout__frac": "0.15"}, "holdout.frac"),
-    ({"keep_rule__k": None}, "keep_rule.k"), ({"task__type": "clustering"}, "task.type"),
+    ({"keep_rule__k": -1}, "keep_rule.k"), ({"task__type": "clustering"}, "task.type"),
     ({"split__foldz": 3}, "split.foldz"), ({"promote__tolerance": "1e-3"}, "promote.tolerance"),
 ])
 def test_type_and_presence_errors_name_the_field(patch, field):
@@ -109,3 +108,31 @@ def test_feature_and_meta_columns():
     c["task"]["features"] = ["y"]
     with pytest.raises(C.ConfigError):
         C.feature_columns(cols, c)
+
+
+def test_defaults_fill_what_has_a_sensible_value():
+    c = C.validate({"project": {"id": "p"}, "data": {"source": "x.csv"},
+                    "task": {"type": "classification", "target": "y", "time_col": "t"},
+                    "split": {"policy": "stratified"}, "holdout": {"method": "stratified"},
+                    "metric": {"primary": "roc_auc"}}, complete=True)
+    assert c["split"] == {"policy": "stratified", "n_folds": 5, "seed": 42, "stratify_col": "y"}
+    assert c["holdout"]["frac"] == 0.15 and c["metric"]["direction"] == "higher"
+    assert c["keep_rule"] == {"k": 1.0} and "max_holdout_reads" in c["promote"]
+
+
+@pytest.mark.parametrize("split", [{"val_window": "30d"}, {"val_size": 500}, {"val_size": 0.2}, {"period_col": "season"}])
+def test_time_folds_sized_by_window_rows_or_period(split):
+    c = cfg(split={"policy": "time", "time_col": "t", **split}, holdout={"method": "last_window", "frac": 0.1})
+    C.validate(c, complete=True)
+    assert c["split"]["scheme"] == "expanding" and c["split"]["gap"] == 0
+
+
+def test_time_fold_sizes_are_exclusive():
+    c = cfg(split={"policy": "time", "time_col": "t", "val_window": "30d", "val_size": 100},
+            holdout={"method": "last_window", "window": "30d"})
+    with pytest.raises(C.ConfigError, match="only one of"):
+        C.validate(c, complete=True)
+
+
+def test_notes_section_is_allowed():
+    C.validate({**cfg(), "notes": {"anything": ["the modeler", "wants to keep"]}}, complete=True)

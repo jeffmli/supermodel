@@ -20,7 +20,8 @@ from supermodel import paths
 WRITE_VERBS = {"cp", "mv", "rm", "chmod", "chown", "chgrp", "touch", "truncate", "ln", "dd", "install", "rsync",
                "tee", "unlink", "mkdir", "rmdir", "shred", "patch"}
 INPLACE = re.compile(r"\b(sed|perl|ruby)\s+(-\w*\s+)*-\w*i")
-MODELER_ONLY = re.compile(r"\bsupermodel\s+(freeze|pin|crown|promote|unfreeze|install)\b")
+MODELER_ONLY = re.compile(r"\bsupermodel\s+(pin|crown|promote|unfreeze|install)\b")
+AGENT_FREEZE = re.compile(r"\bsupermodel\s+freeze\b")
 ENV_OVERRIDE = re.compile(r"\bSUPERMODEL_[A-Z_]+\s*=")
 HOLDOUT = re.compile(r"holdout\.(X|y)\.age|holdout\.tar\.age|cases/holdout|holdout\.\*|holdout\.[\[{?]"
                      r"|champion/+holdout_")
@@ -38,10 +39,15 @@ class Block(Exception):
     pass
 
 
+class Ask(Exception):
+    """Let the tool call through only if the human approves it in Claude Code's permission prompt."""
+
+
 def _check_cases_probe(command: str, cwd: Path, root: Path) -> None:
-    """Projects with eval/cases (custom kind): block any mention of 'holdout', however the path is
-    spelled, and any glob that could expand to eval/cases/holdout*, following `cd` within the command."""
-    if "holdout" in command.lower():
+    """Projects with eval/cases (custom kind): until freeze encrypts the holdout cases and deletes the
+    plaintext, block any mention of 'holdout', however the path is spelled. Always block any glob
+    that could expand to eval/cases/holdout*, following `cd` within the command."""
+    if "holdout" in command.lower() and not _is_frozen(root):
         raise Block(HOLDOUT_REASON)
     here = cwd
     for seg in SEGMENT_SPLIT.split(command):
@@ -140,6 +146,64 @@ def _is_frozen(root: Path) -> bool:
     return (root / "eval" / "manifest.json").exists()
 
 
+CONFIG_SHELL_REASON = ("the evaluation is frozen and this shell command writes supermodel.yaml, so it may change "
+                       "pinned sections (runs stay blocked until unfreeze and freeze). Approve only if you asked for it; "
+                       "an Edit shows the exact change instead")
+
+
+def _is_config(p: Path, root: Path) -> bool:
+    return p == (root / "supermodel.yaml").resolve(strict=False)
+
+
+def _proposed_config(tool: str, tool_input: dict, current: str) -> str | None:
+    """The text supermodel.yaml would have after this Write/Edit/MultiEdit (None if unknown)."""
+    if tool == "Write":
+        content = tool_input.get("content")
+        return content if isinstance(content, str) else None
+    edits = tool_input.get("edits") if tool == "MultiEdit" else [tool_input]
+    text = current
+    for e in edits or []:
+        old, new = e.get("old_string"), e.get("new_string")
+        if not isinstance(old, str) or not isinstance(new, str) or old not in text:
+            return None  # the edit tool itself will refuse
+        text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
+    return text
+
+
+def changed_pinned_sections(before: str, after: str) -> list[str]:
+    """Pinned sections (as the pin hashes them) whose parsed value differs between two texts."""
+    from supermodel import config as C
+    try:
+        a = C.section_hashes(C.parse(before))
+    except C.ConfigError:
+        a = {}
+    try:
+        b = C.section_hashes(C.parse(after))
+    except C.ConfigError:
+        return ["(the whole file: the new text is not valid YAML)"]
+    return [s for s in dict.fromkeys([*a, *b]) if a.get(s) != b.get(s)]
+
+
+def check_config_edit(tool: str, tool_input: dict, p: Path, root: Path) -> None:
+    """The agent may edit supermodel.yaml (it confirms each change with the modeler in chat).
+    Once eval/ is frozen, a change to a pinned section is an override: it breaks the pin and
+    blocks runs, so the human must approve it in Claude Code's permission prompt."""
+    if not _is_frozen(root):
+        return
+    if tool == "NotebookEdit":
+        raise Ask(CONFIG_SHELL_REASON)
+    current = p.read_text() if p.is_file() else ""
+    proposed = _proposed_config(tool, tool_input, current)
+    if proposed is None:
+        return
+    changed = changed_pinned_sections(current, proposed)
+    if changed:
+        raise Ask(f"OVERRIDE of the frozen evaluation: this edit changes pinned section(s) {', '.join(changed)} "
+                  "of supermodel.yaml. Runs stay blocked until the modeler runs "
+                  "`sudo supermodel unfreeze --reason \"...\"` and then `supermodel freeze`. "
+                  "Approve only if you asked for this change.")
+
+
 # ------------------------------------------------------------------ bash
 def check_bash(command: str, cwd: Path) -> None:
     root = paths.find_project_root(cwd)
@@ -149,23 +213,32 @@ def check_bash(command: str, cwd: Path) -> None:
         return
     frozen = _is_frozen(root)
     if MODELER_ONLY.search(command):
-        raise Block("freeze, pin, crown, promote, unfreeze and install are run by the modeler in their own terminal. "
+        raise Block("pin, crown, promote, unfreeze and install are run by the modeler in their own terminal. "
                     "Tell them the exact command instead.")
     if HOLDOUT.search(command):
         raise Block(HOLDOUT_REASON)
     _check_champion_probe(command, cwd, root)
     if (root / "eval" / "cases").exists():
         _check_cases_probe(command, cwd, root)
+    asks = []  # approval prompts wait until every hard block has been checked
     for seg in SEGMENT_SPLIT.split(command):
         if not seg.strip():
             continue
-        _check_segment(seg, cwd, root, frozen)
+        try:
+            _check_segment(seg, cwd, root, frozen)
+        except Ask as a:
+            asks.append(str(a))
+    if AGENT_FREEZE.search(command) and "--accept-suggestions" in command:
+        asks.append("the agent wants to accept every `# suggested:` value in supermodel.yaml and run the freeze checks. "
+                    "Approve only if you confirmed those values.")
     if re.search(r"(^|[\s/])runner/run\.py\b", command) or re.search(r"-m\s+runner\.run\b", command):
         from supermodel import integrity
         problems = integrity.verify(root)
         if problems:
             raise Block("runs are blocked until the modeler re-pins (`sudo supermodel pin --reason ...`):\n  "
                         + "\n  ".join(problems[:10]))
+    if asks:
+        raise Ask(" | ".join(dict.fromkeys(asks)))
 
 
 def _tokens(seg: str) -> list[str]:
@@ -176,12 +249,22 @@ def _tokens(seg: str) -> list[str]:
 
 
 def _check_segment(seg: str, cwd: Path, root: Path, frozen: bool) -> None:
+    """Raise Block for a forbidden write; raise Ask (after every block check) for a frozen config write."""
+    ask = []
+    _check_segment_writes(seg, cwd, root, frozen, ask)
+    if ask:
+        raise Ask(CONFIG_SHELL_REASON)
+
+
+def _check_segment_writes(seg: str, cwd: Path, root: Path, frozen: bool, ask: list) -> None:
     # redirections:  > path, >> path, &> path, 1> path
     for m in re.finditer(r"(?:\d|&)?>>?\|?\s*([^\s;&|<>]+)", seg):
         target = m.group(1).strip("'\"")
         if target.startswith("&") or target == "/dev/null":
             continue
         reason = protected_reason(_resolve(target, cwd), root, frozen)
+        if not reason and frozen and _is_config(_resolve(target, cwd), root):
+            ask.append(target)
         if reason:
             raise Block(f"blocked write via redirection to {target}: {reason}")
     toks = _tokens(seg)
@@ -198,6 +281,8 @@ def _check_segment(seg: str, cwd: Path, root: Path, frozen: bool) -> None:
     if verb in WRITE_VERBS or inplace or verb == "git" and args[:1] and args[0] in ("checkout", "restore", "rm", "mv", "clean"):
         for a in args:
             reason = protected_reason(_resolve(a, cwd), root, frozen)
+            if not reason and frozen and _is_config(_resolve(a, cwd), root):
+                ask.append(a)
             if reason:
                 raise Block(f"blocked `{verb}` on {a}: {reason}")
     if verb in ("python", "python3") and "-c" in toks:
@@ -225,6 +310,8 @@ def check_file_tool(tool: str, tool_input: dict, cwd: Path) -> None:
     reason = protected_reason(p, root, _is_frozen(root))
     if reason:
         raise Block(reason)
+    if _is_config(p, root):
+        check_config_edit(tool, tool_input, p, root)
 
 
 # ------------------------------------------------------------------ session hooks
@@ -292,6 +379,9 @@ def main_pretooluse() -> int:
     except Block as b:
         print(f"Supermodel guard: {b}", file=sys.stderr)
         return 2
+    except Ask as a:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                                 "permissionDecisionReason": f"Supermodel guard: {a}"}}))
     return 0
 
 

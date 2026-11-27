@@ -217,8 +217,9 @@ def load_holdout(root: Path, passphrase: str):
     return X, y
 
 
-def freeze(root: Path, cfg: dict) -> int:
-    from supermodel.modeler import _ask_passphrase, _import_project
+def _build_checked(root: Path, cfg: dict):
+    """Build and check the splits in memory and print their summary (None if refused)."""
+    from supermodel.modeler import _import_project
     bs = _import_project(root, "eval.build_splits")
     src = Path(cfg["data"]["source"])
     src = src if src.is_absolute() else root / src
@@ -226,10 +227,22 @@ def freeze(root: Path, cfg: dict) -> int:
     try:
         res = bs.build(df, cfg)
         bs.check(res, cfg)
-    except bs.SplitError as exc:
+    except (bs.SplitError, ValueError) as exc:  # ValueError: e.g. sklearn rejects more folds than rows
         print(f"freeze refused: {exc}", file=sys.stderr)
+        return None
+    print(bs.format_table(res.summary) if hasattr(bs, "format_table") else json.dumps(res.summary, indent=2, default=str))
+    return res
+
+
+def freeze_check(root: Path, cfg: dict) -> int:
+    return 0 if _build_checked(root, cfg) is not None else 2
+
+
+def freeze(root: Path, cfg: dict) -> int:
+    from supermodel.modeler import _ask_passphrase
+    res = _build_checked(root, cfg)
+    if res is None:
         return 2
-    print(json.dumps(res.summary, indent=2, default=str))
     ans = input("Review the summary above. Type 'freeze' to freeze the evaluation design: ").strip()
     if ans != "freeze":
         print("Not frozen.")
@@ -237,6 +250,17 @@ def freeze(root: Path, cfg: dict) -> int:
     passphrase = _ask_passphrase(confirm=True)
     write_frozen(root, cfg, res, passphrase)
     return 0
+
+
+def _source_fingerprint(root: Path, cfg: dict, res) -> dict:
+    """Rows, columns and order range of data.source at freeze, for drift warnings later."""
+    from supermodel import splits
+    from supermodel.modeler import _import_project
+    try:
+        df = splits._source(root, cfg, _import_project(root, "eval.build_splits"))
+    except Exception:  # no readable source (tests, moved files): no drift tracking, never a failed freeze
+        return None
+    return splits.fingerprint(df, res.fold_plan.get("order_by") or cfg["task"].get("time_col"))
 
 
 def write_frozen(root: Path, cfg: dict, res, passphrase: str) -> dict:
@@ -250,7 +274,10 @@ def write_frozen(root: Path, cfg: dict, res, passphrase: str) -> dict:
     splits = root / "eval" / "splits"
     splits.mkdir(parents=True, exist_ok=True)
     res.dev.to_parquet(splits / "dev.parquet", index=False)
-    (splits / "folds.json").write_text(json.dumps(res.fold_plan, indent=2, default=str))
+    plan = {k: v for k, v in res.fold_plan.items() if k != "_membership"}
+    (splits / "folds.json").write_text(json.dumps(plan, indent=2, default=str))
+    if "_membership" in res.fold_plan:
+        res.fold_plan["_membership"].to_parquet(splits / "folds.parquet", index=False)
     hold_X = res.holdout.drop(columns=[target])
     hold_y = res.holdout[["row_id", target]]
     # Encrypted straight from memory: the plaintext holdout never touches disk.
@@ -267,6 +294,7 @@ def write_frozen(root: Path, cfg: dict, res, passphrase: str) -> dict:
         classes = [v.item() if hasattr(v, "item") else v for v in sorted(vals, key=lambda v: (str(type(v)), v))]
     hashed = ["eval/splits/dev.parquet", "eval/splits/folds.json", "eval/splits/holdout.X.age",
               "eval/splits/holdout.y.age", "eval/metrics.py", "eval/evaluate.py", "eval/build_splits.py"]
+    hashed += [rel for rel in ("eval/splits/folds.parquet",) if (root / rel).exists()]
     manifest = {
         "eval_version": version,
         "frozen_at": now_iso(),
@@ -280,6 +308,7 @@ def write_frozen(root: Path, cfg: dict, res, passphrase: str) -> dict:
         "feature_columns": C.feature_columns([c for c in res.dev.columns if c != "fold"], cfg),
         "classes": classes,
         "summary": res.summary,
+        "source": _source_fingerprint(root, cfg, res),
     }
     manifest_path.write_text(json.dumps(manifest, indent=2, default=str))
     spec = root / "eval" / "spec.md"

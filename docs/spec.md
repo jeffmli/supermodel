@@ -42,7 +42,7 @@ What using Supermodel looks like from an empty folder to a first result:
 2. **Open Claude Code in a new project folder** with your data in `data/` (or a path to it), and say what you're trying to do in plain words, for example "I want to predict which users will churn."
 3. **Give Claude your context.** `/init-project` creates a blank project (`kind: unset`). You then say what you want to build, with whatever you have: a sentence, a doc or a data path. Claude runs `/setup` (see First run: setup from context): it infers the kind and the configuration, takes a schema-only look at the data, writes `memory/brief.md` with its open questions, and fills `supermodel.yaml` with marked guesses. There is no interview.
 4. **Decide the evaluation design.** Claude has suggested a split policy, holdout and metric (or, for custom projects, the evaluation section and an evaluator draft) from your context and the data's structure, and explained each one. You edit or accept them in `supermodel.yaml`, deleting each `# suggested:` marker.
-5. **Freeze**, in your own terminal: `supermodel freeze`. It shows the suggested split, holdout and metric for you to accept, edit or abort, freezes, then makes one sudo call that installs the guards if needed and pins (`sudo supermodel pin --install`).
+5. **Freeze**, in your own terminal: `supermodel freeze`. Claude runs it first: without a terminal, freeze runs every check (config, suggestions, splits or cases) and stops before the secrets, writing nothing, so your run doesn't fail on something Claude could have fixed. `--accept-suggestions` accepts the `# suggested:` values you confirmed in chat; the Bash guard asks you to approve that call. It shows the suggested split, holdout and metric for you to accept, edit or abort, freezes, then makes one sudo call that installs the guards if needed and pins (`sudo supermodel pin --install`).
 6. **Run the baseline.** Say "run the baseline". Claude creates E001 from the baseline estimator for your task type and runs it.
 7. **Iterate.** Ask for EDA, new features or new models in plain language. When you like a result, crown it with `supermodel crown`; when you're ready to check it, run `supermodel promote`.
 8. **End each session** with "let's stop here", which runs `/wrap-up`.
@@ -61,7 +61,7 @@ Supermodel is a shared core plus pluggable kind packs, selected by `kind:` in `s
 | Experiments folder, `/new-experiment`, config-only rule | Leakage-aware EDA helpers | Generic EDA notebook |
 | Config sections `project`, `kind`, `data`, `keep_rule`, `promote`, `run` | Baseline estimators per task type | Baseline is whatever method the modeler names first |
 
-**Custom kind.** Methods are registered `Method` classes in `modeling/methods/`. The evaluator `eval/evaluate.py` uses `eval/helpers.py` (`check()`, `result()`) and is frozen and pinned at freeze. Each case is an inputs file in `eval/cases/<split>/inputs/` (all the method sees) and an answers file of the same name in `eval/cases/<split>/answers/` (only the evaluator sees it). Dev cases live in `eval/cases/dev/`. Optional holdout cases in `eval/cases/holdout/` are encrypted at freeze and the plaintext deleted; promote gives the champion's method only the decrypted inputs, unpacks the answers after it exits, and refuses if `modeling/` changed since the crown. A failed check is a `crash` row; on the holdout it is a counted failed read. Evaluator authors must not put case data in check `detail` strings, because details are persisted to `champion.json` and `memory/decisions.md`. In custom projects the Bash guard blocks any command that mentions "holdout".
+**Custom kind.** Methods are registered `Method` classes in `modeling/methods/`. The evaluator `eval/evaluate.py` uses `eval/helpers.py` (`check()`, `result()`) and is frozen and pinned at freeze. Each case is an inputs file in `eval/cases/<split>/inputs/` (all the method sees) and an answers file of the same name in `eval/cases/<split>/answers/` (only the evaluator sees it). Dev cases live in `eval/cases/dev/`. Optional holdout cases in `eval/cases/holdout/` are encrypted at freeze and the plaintext deleted; promote gives the champion's method only the decrypted inputs, unpacks the answers after it exits, and refuses if `modeling/` changed since the crown. A failed check is a `crash` row; on the holdout it is a counted failed read. Evaluator authors must not put case data in check `detail` strings, because details are persisted to `champion.json` and `memory/decisions.md`. In custom projects the Bash guard blocks any command that mentions "holdout" while plaintext holdout cases exist (before freeze); afterwards only paths and globs that reach the sealed file are blocked.
 
 ## First run: setup from context
 
@@ -97,6 +97,7 @@ There are eight folders, each with one job.
 project/
   CLAUDE.md                 # root rules + routing table
   supermodel.yaml              # task, split, holdout, metric, keep rule, promote rule, data source
+  utils/                       # throwaway scripts and workspace helpers; committed with every run
   .claude/
     settings.json           # non-security project settings only; guards live in managed settings
   data/                     # raw data or a pointer to it; gitignored
@@ -286,16 +287,18 @@ Notebooks are marimo `.py` files: plain Python that diffs in git, runs as a scri
 
 ### Split policy: defined by the modeler
 
-Supermodel never picks a split. `build_splits.py` has no defaults: if a field the chosen policy needs is missing, freeze fails and names the field. Claude can suggest a policy from EDA findings, for example "rows repeat per user, consider group", but it doesn't write the `split`, `holdout` or `metric` sections. The modeler writes or confirms them, and confirms again during freeze.
+The modeler owns the split. Claude fills gaps from context and the data's structure (for example "rows repeat per user, so group") and edits the `split`, `holdout` and `metric` sections when the modeler asks; the modeler confirms them before freeze. Fields with a sensible default can be left out (n_folds 5, seed 42, stratify on the target, holdout frac 0.15, expanding time folds with no gap, metric direction from the metric name, keep_rule k 1.0); the freeze summary shows the resolved values. Only fields with no sensible default are required:
 
-| Policy | Required fields | Use when |
-|---|---|---|
-| `random` | `n_folds`, `seed` | Rows are independent |
-| `stratified` | `n_folds`, `seed`, `stratify_col` (plus `n_bins` for a continuous column) | Imbalanced classes, or a skewed regression target |
-| `group` | `n_folds`, `group_col` | Several rows share an entity |
-| `stratified_group` | `n_folds`, `seed`, `group_col`, `stratify_col` | Both of the above |
-| `time` | `time_col`, `scheme` (`expanding` or `sliding`), `n_folds`, `val_window`, `gap`, `min_train` | Forecasting, or any data where order matters |
-| `predefined` | `fold_col` | The modeler supplies fold assignments as a column in the source |
+| Policy | Required fields | Optional | Use when |
+|---|---|---|---|
+| `random` | none | `n_folds`, `seed` | Rows are independent |
+| `stratified` | none | `stratify_col` (default: the target; `n_bins` for a continuous column) | Imbalanced classes, or a skewed regression target |
+| `group` | `group_col` | `n_folds` | Several rows share an entity |
+| `stratified_group` | `group_col` | `stratify_col`, `seed` | Both of the above |
+| `time` | `time_col` (or `task.time_col`) and one fold size: `val_window` (a duration, e.g. `"364d"`), `val_size` (rows, or a fraction of dev rows like `0.15`) or `period_col` (one fold per value, e.g. season) | `n_folds` (default 3; for periods, every period but the first), `scheme` (`expanding` or `sliding`, which needs `min_train`), `gap`, `min_train` | Forecasting, or any data where order matters |
+| `predefined` | `fold_col` | | Fold assignments supplied as a column (every other fold trains, including later ones: use `time` with `period_col` for seasons) |
+
+These legacy keys map onto the block model in [the flexible splits design](superpowers/specs/2026-11-27-flexible-splits-design.md), which adds `split.folds` (window, rows, period, cutoffs, group, random, column, custom) with `order_by`, `keep_apart`, gaps in durations/rows/periods, `train_window`, `stratify`, `repeats` and `on_degenerate`; every fold set passes the same checks. Every `time` fold trains only on rows before its first validation time, minus the gap. Row-sized folds never split a timestamp. The `last_window` holdout takes one of `window` (duration), `frac`, `n_rows` or `periods` (the last N values of `period_col`). Freeze brings unedited `eval/` and `runner/` files up to the installed supermodel version, so new split modes reach existing projects before they freeze.
 
 A `time` split may also set `horizon` (for example `"1d"`) for rolling-origin evaluation: each validation window, and the holdout at promote, is forecast block by block, and every forecast gets the actuals from before its origin through `predict(X, meta, history=...)`.
 
@@ -409,7 +412,7 @@ Each experiment is one folder testing one hypothesis, and it holds config and re
 4. `runner/ledger.py` appends the row and computes status using the keep rule.
 5. Claude writes `notes.md` (2 to 5 lines: what happened and its best guess why) and updates `memory/state.md` if the best model changed. If the new best differs from the champion, Claude says so and may recommend crowning it.
 
-If the working tree has uncommitted changes outside the experiment folder, `modeling/`, `eda/` and `memory/`, the run refuses to start. Before running, it commits code changes and the experiment's `config.yaml`, so every row maps to a commit that reproduces it.
+Before running, it commits everything that can change the result (`modeling/`, `utils/`, `supermodel.yaml`, `runner/train.py`, `runner/predict.py` and the experiment's `config.yaml`), so every row maps to a commit that reproduces it. Other uncommitted files (data notes, docs, scratch) are ignored; only uncommitted changes in `eval/` refuse the run.
 
 ### Ledger schema (`ledger.tsv`, tab-separated)
 
@@ -594,7 +597,7 @@ The Bash hook catches accidents such as `sed -i` and `>` redirects, but it is pa
 }
 ```
 
-`guard_bash.py` exits with code 2 when a command writes to `eval/`, `champion/`, `.claude/` or `ledger.tsv`, or runs `runner/run.py` while the pin doesn't match. `guard_write.py` blocks `.py` files under `experiments/`. Deny rules are path-specific, so these patterns need to be adjusted to the project's absolute path when installed.
+`guard_bash.py` exits with code 2 when a command writes to `eval/`, `champion/`, `.claude/` or `ledger.tsv`, or runs `runner/run.py` while the pin doesn't match. `guard_write.py` blocks `.py` files under `experiments/`. The agent may edit `supermodel.yaml`; the rule is to stay out of the way unless a change is risky. Once `eval/` is frozen, an Edit/Write that changes a pinned section's parsed value is not blocked but returned as `permissionDecision: "ask"`, so Claude Code asks the modeler to approve the override (a shell write to the frozen config always asks, since its effect can't be read in advance); the pin then fails until `sudo supermodel unfreeze` and `supermodel freeze`. Comment, `data`, `run` and `dependencies` edits pass without a prompt. Deny rules are path-specific, so these patterns need to be adjusted to the project's absolute path when installed.
 
 ## Commands, routing and folder instructions
 
@@ -648,14 +651,14 @@ Modeler-run CLI commands (need a terminal, and sudo or the passphrase where note
 Session start context (brief.md, state.md, recent ledger rows, champion.json) is injected by a hook. Read it before acting.
 If there is no Supermodel project in this folder yet, run /init-project; then run /setup with whatever context the modeler gives. Don't ask setup questions.
 Task, target, metrics and split policy are in supermodel.yaml. Don't ask for them; read them.
-Never write the split, holdout or metric sections. Suggest; the modeler decides.
+Edit supermodel.yaml whenever the modeler asks. Low-risk edits (comments, data, run, dependencies, values the modeler dictated) just make, then report what changed. Risky edits need a yes first: show the exact change (each field, old -> new) for any value the modeler didn't dictate in the evaluation design (task, split, holdout, metric, keep_rule, promote, evaluation, kind). Values the modeler dictates or confirms need no `# suggested:` marker; values you propose keep one. After freeze, changing those pinned sections is an override: do it only when the modeler asks, warn that runs stay blocked until they run `sudo supermodel unfreeze --reason "..."` then `supermodel freeze`, and Claude Code will ask them to approve the edit.
 Route requests with the routing table below. Don't ask the user which folder or command to use.
 The unit of work is a model class (steps + estimator) in modeling/. Train, predict and score it only via runner/.
 New preprocessing/features -> modeling/steps/, new algorithms -> modeling/estimators/,
 new structure -> modeling/model_classes/. experiments/ holds config and results only. Never write Python there.
 Never compute metrics yourself; runner/run.py scores with eval/evaluate.py.
 Never pass validation rows to fit, including for early stopping.
-Freeze, pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
+Before the modeler freezes, run `supermodel freeze` yourself: without a terminal it runs every freeze check and writes nothing, so fix what it reports first. Add `--accept-suggestions` only after the modeler confirms the suggested values in chat. The final `supermodel freeze` (holdout passphrase, sudo), pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
 A result within metric_sd is inconclusive, not an improvement. Say so plainly.
 End sessions with /wrap-up.
 <routing table>

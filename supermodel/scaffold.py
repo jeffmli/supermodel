@@ -254,3 +254,38 @@ INSTALL_STEPS = """Next steps for the modeler (in your own terminal):
   2. Run `supermodel freeze`. It shows each value marked '# suggested:' for you to accept or edit,
      freezes, then asks for sudo once to install the guards (if needed) and pin.
 """
+
+
+ENGINE_DIRS = ("eval/", "runner/")
+
+
+def refresh_engine_files(root: Path) -> list[str]:
+    """Before freeze, bring eval/ and runner/ files the project never edited up to the installed
+    supermodel version (new split modes, fixes). Edited files are left alone. Returns what changed."""
+    from supermodel import kinds
+    root = Path(root)
+    if (root / "eval" / "manifest.json").exists():
+        return []
+    record = _read_overlay_record(root)
+    if not record:
+        return []
+    src_dir = kinds.get(record["kind"]).template_dir
+    changed = []
+    for rel, digest in sorted(record.get("files", {}).items()):
+        if not rel.startswith(ENGINE_DIRS):
+            continue
+        dest, src = root / rel, src_dir / rel
+        if not (dest.is_file() and src.is_file()):
+            continue
+        if hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
+            continue  # edited in this project: theirs wins
+        new = src.read_bytes()
+        new_digest = hashlib.sha256(new).hexdigest()
+        if new_digest == digest:
+            continue
+        dest.write_bytes(new)
+        record["files"][rel] = new_digest
+        changed.append(rel)
+    if changed:
+        (root / OVERLAY_RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    return changed

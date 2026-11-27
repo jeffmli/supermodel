@@ -28,7 +28,7 @@ def fresh(tmp_path, anchor_env):
 
 def test_init_writes_full_tree(fresh):
     root, out = fresh
-    for rel in ["CLAUDE.md", "supermodel.yaml", ".claude/settings.json", ".claude/commands/wrap-up.md",
+    for rel in ["CLAUDE.md", "supermodel.yaml", ".claude/settings.json", ".claude/commands/wrap-up.md", "utils/CLAUDE.md",
                 "eval/CLAUDE.md", "eval/spec.md", "eval/build_splits.py", "eval/metrics.py", "eval/evaluate.py",
                 "eda/CLAUDE.md", "eda/_template.py", "eda/00-overview.py", "modeling/base.py",
                 "modeling/registry.py", "modeling/steps/preprocess.py", "modeling/estimators/baselines.py",
@@ -97,18 +97,19 @@ def test_freeze_refuses_named_missing_field(tmp_path):
     r = p.cli("freeze")
     assert r.returncode == 2 and "split.group_col" in r.stderr
     cfg["split"]["group_col"] = "user_id"
-    del cfg["metric"]["direction"]
+    del cfg["metric"]["primary"]
     (p.root / "supermodel.yaml").write_text(yaml.safe_dump(cfg))
     r = p.cli("freeze")
-    assert r.returncode == 2 and "metric.direction" in r.stderr
+    assert r.returncode == 2 and "metric.primary" in r.stderr
     assert not (p.root / "eval" / "manifest.json").exists()
 
 
-def test_freeze_without_terminal_refused(tmp_path):
+def test_freeze_without_terminal_only_checks(tmp_path):
     p = Project.create(tmp_path, "synth_classification", install_hooks=False)
     r = p.cli("freeze", stdin=subprocess.DEVNULL)
-    assert r.returncode == 2 and "terminal" in r.stderr
+    assert "Ready to freeze" in r.stdout or "freeze refused" in r.stderr
     assert not (p.root / "eval" / "splits" / "dev.parquet").exists()
+    assert not (p.root / "eval" / "manifest.json").exists()
 
 
 def test_pin_requires_sudo_outside_test_mode(tmp_path, monkeypatch):

@@ -104,7 +104,7 @@ def test_group_in_two_validation_folds_detected(bs):
         bs.check(res, c)
 
 
-def test_class_missing_from_a_training_fold_fails(bs):
+def test_class_missing_from_a_training_fold_warns(bs):
     df = frame()
     df["y"] = 0
     df.loc[df.index[:3], "y"] = 1  # 3 positives: a predefined fold will hold them all
@@ -115,18 +115,17 @@ def test_class_missing_from_a_training_fold_fails(bs):
     res = bs.build(df, c)
     if not (res.holdout["y"] == 1).any() and not (res.dev["y"] == 1).any():
         pytest.skip("positives landed nowhere")
-    with pytest.raises(bs.SplitError, match="missing classes"):
-        bs.check(res, c)
+    bs.check(res, c)
+    assert any("missing classes" in w for w in res.summary["warnings"])
 
 
-def test_continuous_stratify_needs_n_bins(bs):
+def test_continuous_stratify_bins_by_default(bs):
     df = frame()
     df["y"] = np.random.default_rng(0).normal(size=len(df))
     c = cfg({"policy": "stratified", "n_folds": 5, "seed": 1, "stratify_col": "y"},
             {"method": "random", "frac": 0.2, "seed": 1}, task_type="regression")
-    with pytest.raises(bs.SplitError, match="n_bins"):
-        bs.build(df, c)
-    c["split"]["n_bins"] = 5
+    bs.check(bs.build(df, c), c)  # binned into 5 quantiles by default
+    c["split"]["n_bins"] = 10
     bs.check(bs.build(df, c), c)
 
 
@@ -162,3 +161,51 @@ def test_profile_recognizes_csv_dates(tmp_path):
     frame().rename(columns={"t": "date"}).to_csv(path, index=False)
     prof = profile.schema_profile(path, "y")
     assert prof["time_columns"] == ["date"]
+
+
+def seasons(n_per=300):
+    rng = np.random.default_rng(1)
+    parts = []
+    for s in (2021, 2022, 2023, 2024, 2025):
+        days = pd.date_range(f"{s}-09-01", f"{s + 1}-02-15", freq="D")
+        parts.append(pd.DataFrame({"t": np.sort(rng.choice(days, n_per)), "season": s, "x": rng.normal(size=n_per),
+                                   "y": (rng.random(n_per) < .3).astype(int)}))
+    return pd.concat(parts, ignore_index=True)
+
+
+def time_cfg(split, holdout):
+    from supermodel.kinds.supervised.config import apply_defaults
+    return apply_defaults({"task": {"type": "classification", "target": "y", "time_col": "t"},
+                           "split": {"policy": "time", **split}, "holdout": {"method": "last_window", **holdout}})
+
+
+def test_period_folds_are_whole_seasons_trained_on_the_past(bs):
+    c = time_cfg({"period_col": "season"}, {"periods": 1})
+    res = bs.build(seasons(), c)
+    bs.check(res, c)
+    assert set(res.holdout["season"]) == {2025}
+    assert [f["label"] for f in res.summary["folds"]] == ["2022", "2023", "2024"]
+    for k, season in enumerate((2022, 2023, 2024)):
+        val = res.dev[res.dev["fold"] == k]
+        train = res.dev[bs.training_mask(res.dev, res.fold_plan, k)]
+        assert set(val["season"]) == {season} and train["season"].max() < season  # expanding, no future seasons
+
+
+@pytest.mark.parametrize("size", [200, 0.2])
+def test_row_folds_have_the_requested_size_and_never_split_a_timestamp(bs, size):
+    c = time_cfg({"val_size": size, "n_folds": 3, "gap": "7d"}, {"n_rows": 300})
+    res = bs.build(seasons(), c)
+    bs.check(res, c)
+    want = size if isinstance(size, int) else round(size * len(res.dev))
+    for k in range(3):
+        val = res.dev[res.dev["fold"] == k]
+        assert want <= len(val) < want + 10
+        train = res.dev[bs.training_mask(res.dev, res.fold_plan, k)]
+        assert train["t"].max() + pd.Timedelta("7D") < val["t"].min()
+    assert 300 <= len(res.holdout) < 310 and res.dev["t"].max() + pd.Timedelta("7D") < res.holdout["t"].min()
+
+
+def test_too_many_period_folds_is_named(bs):
+    c = time_cfg({"period_col": "season", "n_folds": 4}, {"periods": 1})
+    with pytest.raises(bs.SplitError, match="split.n_folds"):
+        bs.build(seasons(), c)

@@ -29,7 +29,7 @@ For a forecast made after each period closes, set `split.horizon` (for example `
 
 ## Project dependencies
 
-The runner uses the Python that runs `supermodel` (for a uv tool install, the tool's own environment). List any extra packages the model code needs in `supermodel.yaml`:
+`supermodel init` creates a `.venv` in the project with supermodel, marimo, ipykernel and the declared dependencies. Inside the project, `supermodel` switches to that environment by itself, so runs, backtests and notebooks share it and nothing needs activating. Open a notebook with `supermodel notebook eda/<file>.py`; VS Code and Jupyter pick up `.venv` automatically. `supermodel env` creates or repairs it (re-run it after adding dependencies). List any extra packages the model code needs in `supermodel.yaml`:
 
 ```yaml
 dependencies:

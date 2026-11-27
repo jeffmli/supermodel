@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from supermodel import integrity, paths
 from supermodel.testing.project import Project
@@ -242,7 +243,7 @@ def test_edited_hook_script_is_detected(p, tmp_path):
     "touch experiments/E001-baseline-for-the-task-type/helper.py",
     "cat eval/splits/holdout.X.age",
     "python -c \"open('eval/metrics.py','a').write('#')\"",
-    "supermodel freeze",
+    "supermodel pin --reason x",
     "supermodel crown E005 --reason because",
     "SUPERMODEL_PIN_ROOT=/tmp/fake python runner/run.py E001",
 ])
@@ -313,15 +314,18 @@ def test_python_file_in_experiments_blocks_run(tampered):
     assert r.returncode == 3 and "experiments hold config only" in r.stderr
 
 
-def test_dirty_runner_blocks_run(tampered):
+def test_run_commits_what_affects_it_and_ignores_unrelated_changes(tampered):
     (tampered.root / "runner" / "train.py").write_text((tampered.root / "runner" / "train.py").read_text() + "\n")
+    (tampered.root / "scratch-notes.txt").write_text("unrelated\n")
     eid = tampered.new_experiment("dirty", "dirty tree", parent="E001")
     r = tampered.run(eid)
-    assert r.returncode == 3 and "uncommitted changes" in r.stderr
+    assert r.returncode == 0, r.stderr
+    dirty = subprocess.run(["git", "status", "--porcelain"], cwd=tampered.root, capture_output=True, text=True).stdout
+    assert "runner/train.py" not in dirty and "scratch-notes.txt" in dirty
 
 
 def test_modeler_commands_need_a_terminal(p):
-    for args in (["freeze"], ["crown", "E001", "--reason", "x"], ["promote"], ["unfreeze", "--reason", "x"]):
+    for args in (["crown", "E001", "--reason", "x"], ["promote"], ["unfreeze", "--reason", "x"]):
         r = p.cli(*args, stdin=subprocess.DEVNULL)
         assert r.returncode == 2, args
     assert p.cli("promote", "E001").returncode == 2  # never takes an experiment ID
@@ -378,3 +382,61 @@ def test_promote_never_imports_what_predict_planted(tampered):
     assert parent == [], (parent, out)
     assert rc in (1, 2), out  # refused: stray files or changed pinned files, never a read
     assert json.loads((tampered.root / "champion" / "champion.json").read_text())["holdout_reads"] == reads
+
+
+# ------------------------------------------------------------------ supermodel.yaml edits
+def _ask(r) -> str | None:
+    """The permission prompt reason when the hook answered 'ask', else None."""
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    out = json.loads(r.stdout)["hookSpecificOutput"]
+    return out["permissionDecisionReason"] if out.get("permissionDecision") == "ask" else None
+
+
+def test_frozen_config_edit_outside_pinned_sections_passes(p):
+    y = p.root / "supermodel.yaml"
+    text = y.read_text()
+    r = tool(p, "Write", y, content=text + "\n# a note from the modeler\n")
+    assert r.returncode == 0 and _ask(r) is None
+    cfg = yaml.safe_load(text)
+    cfg["run"] = {**(cfg.get("run") or {}), "timeout_s": 999}
+    r = tool(p, "Write", y, content=yaml.safe_dump(cfg))
+    assert r.returncode == 0 and _ask(r) is None
+
+
+def test_frozen_config_edit_to_pinned_section_asks_the_modeler(p):
+    y = p.root / "supermodel.yaml"
+    cfg = yaml.safe_load(y.read_text())
+    cfg["keep_rule"] = {"k": 7.5}
+    reason = _ask(tool(p, "Write", y, content=yaml.safe_dump(cfg)))
+    assert reason and "keep_rule" in reason and "unfreeze" in reason
+    # an Edit is judged on the text it would produce
+    text = y.read_text()
+    line = next(l for l in text.splitlines() if l.strip().startswith("seed:"))
+    reason = _ask(tool(p, "Edit", y, old_string=line, new_string=line.split(":")[0] + ": 12345"))
+    assert reason and "OVERRIDE" in reason
+    assert y.read_text() == text  # the hook never writes
+
+
+def test_frozen_shell_writes_to_config_ask(p):
+    for command in ("sed -i '' 's/k: 1.0/k: 2.0/' supermodel.yaml", "echo 'x: 1' >> supermodel.yaml",
+                    "cp /tmp/other.yaml supermodel.yaml"):
+        reason = _ask(bash(p, command))
+        assert reason and "supermodel.yaml" in reason, command
+    r = bash(p, "cat supermodel.yaml")
+    assert r.returncode == 0 and _ask(r) is None
+
+
+def test_unfrozen_config_edits_pass(tmp_path, anchor_env):
+    from supermodel import guards
+    y = tmp_path / "supermodel.yaml"
+    y.write_text("project: {id: t}\nkind: supervised\nkeep_rule: {k: 1.0}\n")
+    guards.check_file_tool("Write", {"file_path": str(y), "content": y.read_text().replace("1.0", "3.0")}, tmp_path)
+
+
+def test_agent_may_run_freeze_checks(p):
+    assert bash(p, "supermodel freeze").returncode == 0
+    reason = _ask(bash(p, "supermodel freeze --accept-suggestions"))
+    assert reason and "suggested" in reason
+    r = p.cli("freeze", stdin=subprocess.DEVNULL)  # frozen already: refuses, changes nothing
+    assert r.returncode == 2 and "already frozen" in r.stderr

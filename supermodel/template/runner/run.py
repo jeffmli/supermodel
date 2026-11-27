@@ -3,7 +3,7 @@
     python runner/run.py E014
 
 1. verify the pin and manifest (refuse on any mismatch)
-2. refuse if the tree is dirty outside experiments/, modeling/, eda/, memory/, docs/;
+2. refuse if eval/ has uncommitted changes (anything else unrelated is ignored);
    commit code changes and the experiment's config so the row maps to a commit
 3. produce outputs with the kind's pinned runner/kind.py (in a subprocess, under run.timeout_s)
 4. score them with runner/kind.py (which uses the frozen eval/); a failed check is a crash
@@ -56,7 +56,9 @@ import yaml  # noqa: E402
 from runner import ledger as L  # noqa: E402
 from supermodel import config as C  # noqa: E402
 
-ALLOWED_DIRTY = ("experiments/", "modeling/", "eda/", "memory/", "docs/")
+# What can change a run's result is committed with it; other uncommitted files are ignored.
+RESULT_INPUTS = ("modeling", "utils", "supermodel.yaml", "runner/train.py", "runner/predict.py")
+NEVER_DIRTY = ("eval/",)
 EXIT_CRASH, EXIT_REFUSED = 1, 3
 
 
@@ -93,13 +95,12 @@ def verify_integrity():
 
 
 def commit_inputs(exp_dir: Path, hypothesis: str) -> str:
-    bad = [p for p in dirty_paths() if not p.startswith(ALLOWED_DIRTY)]
+    bad = [p for p in dirty_paths() if p.startswith(NEVER_DIRTY)]
     if bad:
-        raise Refused("uncommitted changes outside experiments/, modeling/, eda/, memory/ and docs/: "
-                      + ", ".join(bad[:10]))
+        raise Refused("uncommitted changes in eval/: " + ", ".join(bad[:10]))
     rel = exp_dir.relative_to(ROOT)
-    to_add = ["modeling"] + [str(rel / f) for f in ("config.yaml", "hypothesis.md", "protocol.yaml")
-                             if (exp_dir / f).exists()]
+    to_add = [p for p in RESULT_INPUTS if (ROOT / p).exists()] + \
+        [str(rel / f) for f in ("config.yaml", "hypothesis.md", "protocol.yaml") if (exp_dir / f).exists()]
     git("add", "-A", "--", *to_add)
     staged = git("diff", "--cached", "--name-only").strip()
     if staged:

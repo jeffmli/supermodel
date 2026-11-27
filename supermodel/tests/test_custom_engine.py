@@ -683,3 +683,10 @@ def test_promote_scoring_never_reads_project_bytecode(custom_confirmed):
     rc, out = p.promote()
     assert "FORGED EXTRA LOADED" not in out
     assert rc == 0, out
+
+
+def test_after_freeze_mentioning_holdout_is_fine_but_the_sealed_file_is_not(custom_frozen_with_holdout):
+    root = custom_frozen_with_holdout.root
+    guards.check_bash("grep -n holdout supermodel.yaml memory/decisions.md", root)
+    with pytest.raises(guards.Block):
+        guards.check_bash("cat eval/cases/holdout.tar.age", root)

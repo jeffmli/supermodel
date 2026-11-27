@@ -8,6 +8,7 @@ __pycache__/
 __marimo__/
 eda/*.html
 .venv/
+.vscode/
 eval/cases/holdout/
 .sandbox-anchor/
 sandbox.env
