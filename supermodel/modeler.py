@@ -131,11 +131,25 @@ def confirm_suggestions(root: Path) -> bool:
         return False
 
 
-def _refresh(root: Path) -> None:
+def _refresh(root: Path) -> bool:
+    """Update unedited engine files; False (and why) when edited engine files are stale."""
     from supermodel import scaffold
-    changed = scaffold.refresh_engine_files(root)
-    if changed:
-        print("Updated to the installed supermodel version (unedited files only): " + ", ".join(changed))
+    dirty = scaffold.package_dirty()
+    if dirty:
+        print(f"Not updating engine files: the installed supermodel checkout has uncommitted template changes "
+              f"({', '.join(dirty[:5])}). Commit or stash them there first.", file=sys.stderr)
+    stale = [] if dirty else scaffold.stale_edited_engine_files(root)
+    if not stale:  # never a half-updated engine: refresh only when nothing edited is out of date
+        changed = scaffold.refresh_engine_files(root)
+        if changed:
+            print("Updated to the installed supermodel version (unedited files only): " + ", ".join(changed))
+    if stale:
+        print("freeze refused: these engine files were edited in this project and supermodel has changed them "
+              "since, so they may no longer fit the rest of the engine:\n  " + "\n  ".join(stale)
+              + "\nSee the diff with `supermodel engine --diff <file>`, merge it, then `supermodel engine --merged "
+              "<file>`.", file=sys.stderr)
+        return False
+    return True
 
 
 def accept_all_suggestions(root: Path, how: str) -> list[str]:
@@ -168,7 +182,8 @@ def freeze_check(root: Path, accept_suggestions: bool) -> int:
         print(f"freeze refused: {exc}\nConfirm these values with the modeler, then re-run "
               "`supermodel freeze --accept-suggestions`.", file=sys.stderr)
         return 2
-    _refresh(root)
+    if not _refresh(root):
+        return 2
     rc = kinds.for_config(cfg).freeze_check(root, cfg)
     if rc:
         return rc
@@ -202,7 +217,8 @@ def freeze(root: Path, accept_suggestions: bool = False) -> int:
     except C.ConfigError as exc:
         print(f"freeze refused: {exc}", file=sys.stderr)
         return 2
-    _refresh(root)
+    if not _refresh(root):
+        return 2
     rc = kinds.for_config(cfg).freeze(root, cfg)
     if rc != 0:
         return rc

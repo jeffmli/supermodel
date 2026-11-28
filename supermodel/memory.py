@@ -203,12 +203,47 @@ def append_session(root: Path, text: str) -> Path:
     return p
 
 
+def training_sizes(root: Path, rows: list[dict]) -> list[str]:
+    """Per-fold training rows of the latest scored run, flagged when expanding folds don't grow."""
+    import json
+    for r in reversed(rows):
+        if r.get("status") == "crash":
+            continue
+        hits = sorted((Path(root) / "experiments").glob(f"{r['id']}-*/results.json"))
+        if not hits:
+            return []
+        res = json.loads(hits[0].read_text())
+        folds = res.get("folds") or []
+        sizes = [f.get("n_train") for f in folds if f.get("n_train") is not None]
+        out = []
+        metric = res.get("metric") or {}
+        name = (metric.get("primary") or {}).get("name")
+        tv = ((metric.get("train") or {}).get(name) or {}).get("value") if name else None
+        if tv is not None:
+            gap = metric.get("overfit_gap")
+            out += ["", f"Train vs validation ({r['id']}): train {name} {tv:.4f}, validation "
+                        f"{metric['primary']['value']:.4f}" + ("" if gap is None else f", gap {gap:+.4f}")]
+        if not sizes:
+            return out
+        out += ["", f"Training rows per fold ({r['id']}): " + " -> ".join(map(str, sizes))]
+        spans = [f["train_range"] for f in folds if f.get("train_range")]
+        if spans:
+            out.append("  training ranges: " + "; ".join(f"{a}..{b}" for a, b in spans))
+            expanding = len({a for a, _ in spans}) == 1  # every fold trains from the same start
+            if expanding and any(b <= a for a, b in zip(sizes, sizes[1:])):
+                out.append("  WARNING: training rows do not grow across ordered folds; expanding folds should. "
+                           "Check that the runner reads the frozen folds (`supermodel engine`).")
+        return out
+    return []
+
+
 def status(root: Path, n_recent: int = 8) -> str:
     f = facts(root)
     out = [render_facts(root), "", "Recent runs:"]
     for r in f["rows"][-n_recent:]:
         out.append(f"  {r['id']} {r['status']:<12} {r['metric'] or '-':>8} ± {r['metric_sd'] or '-':<7} "
                    f"Δbest {r['delta_vs_best'] or '-':>8}  {r['description']}")
+    out += training_sizes(root, f["rows"])
     recent_bt = backtests(root)[-n_recent:]
     if recent_bt:
         out += ["", "Recent backtests (development, unofficial; compare within a strategy):"]

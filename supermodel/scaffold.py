@@ -259,31 +259,83 @@ INSTALL_STEPS = """Next steps for the modeler (in your own terminal):
 ENGINE_DIRS = ("eval/", "runner/")
 
 
-def refresh_engine_files(root: Path) -> list[str]:
-    """Before freeze, bring eval/ and runner/ files the project never edited up to the installed
-    supermodel version (new split modes, fixes). Edited files are left alone. Returns what changed."""
-    from supermodel import kinds
-    root = Path(root)
-    if (root / "eval" / "manifest.json").exists():
+def package_dirty() -> list[str]:
+    """Uncommitted changes to the template files in the installed supermodel's own checkout (if it is one).
+    Projects are never refreshed from those: half-finished engine work must not reach a live project."""
+    src = paths.PACKAGE_DIR.parent
+    if paths.test_mode() or not (src / ".git").exists():  # the test suite runs from a working checkout
         return []
+    r = subprocess.run(["git", "status", "--porcelain", "-uall", "--", "supermodel/template", "supermodel/kinds"],
+                       cwd=src, capture_output=True, text=True)
+    return [line[3:] for line in r.stdout.splitlines()] if r.returncode == 0 else []
+
+
+def _engine_files(root: Path):
+    """(rel, project file, package template file, recorded digest) for every engine file in the record."""
+    from supermodel import kinds
     record = _read_overlay_record(root)
     if not record:
-        return []
+        return None, []
     src_dir = kinds.get(record["kind"]).template_dir
-    changed = []
+    out = []
     for rel, digest in sorted(record.get("files", {}).items()):
-        if not rel.startswith(ENGINE_DIRS):
-            continue
-        dest, src = root / rel, src_dir / rel
-        if not (dest.is_file() and src.is_file()):
-            continue
-        if hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
-            continue  # edited in this project: theirs wins
-        new = src.read_bytes()
-        new_digest = hashlib.sha256(new).hexdigest()
+        if rel.startswith(ENGINE_DIRS):
+            out.append((rel, root / rel, src_dir / rel, digest))
+    return record, out
+
+
+def _sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def stale_edited_engine_files(root: Path) -> list[str]:
+    """Engine files this project edited whose template changed since: the project's copy may no longer
+    match the rest of the engine (a reader and writer of the fold format out of sync). Blocks freeze."""
+    root = Path(root)
+    _, files = _engine_files(root)
+    return [rel for rel, dest, src, digest in files
+            if dest.is_file() and src.is_file() and _sha(dest) != digest and _sha(src) != digest
+            and _sha(dest) != _sha(src)]
+
+
+def engine_diff(root: Path, rel: str) -> str:
+    """Unified diff from the project's copy to the installed template."""
+    import difflib
+    _, files = _engine_files(Path(root))
+    for r, dest, src, _ in files:
+        if r == rel:
+            return "".join(difflib.unified_diff(dest.read_text().splitlines(True), src.read_text().splitlines(True),
+                                                f"project/{rel}", f"supermodel/{rel}"))
+    raise ValueError(f"{rel} is not an engine file of this project")
+
+
+def mark_merged(root: Path, rel: str) -> None:
+    """Record that the project's edited copy now includes the installed template's changes."""
+    record, files = _engine_files(Path(root))
+    for r, dest, src, _ in files:
+        if r == rel:
+            record["files"][rel] = _sha(src)
+            (Path(root) / OVERLAY_RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+            return
+    raise ValueError(f"{rel} is not an engine file of this project")
+
+
+def refresh_engine_files(root: Path) -> list[str]:
+    """Before freeze, bring eval/ and runner/ files the project never edited up to the installed
+    supermodel version (new split modes, fixes). Edited files are left alone (and block freeze while
+    their template has changed: see stale_edited_engine_files). Returns what changed."""
+    root = Path(root)
+    if (root / "eval" / "manifest.json").exists() or package_dirty() or stale_edited_engine_files(root):
+        return []  # frozen, a half-finished package checkout, or edited files out of date: change nothing
+    record, files = _engine_files(root)
+    changed = []
+    for rel, dest, src, digest in files:
+        if not (dest.is_file() and src.is_file()) or _sha(dest) != digest:
+            continue  # missing, or edited in this project: theirs wins
+        new_digest = _sha(src)
         if new_digest == digest:
             continue
-        dest.write_bytes(new)
+        dest.write_bytes(src.read_bytes())
         record["files"][rel] = new_digest
         changed.append(rel)
     if changed:

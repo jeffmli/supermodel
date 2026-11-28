@@ -114,6 +114,13 @@ def stray_paths(before: set[str], exp_dir: Path) -> list[str]:
     return sorted(p for p in set(dirty_paths()) - before if not p.startswith(allowed))
 
 
+def verify_run(K, info: dict) -> None:
+    """The kind confirms the worker used the frozen evaluation design (e.g. the frozen folds).
+    A mismatch is a crash row, never a score."""
+    if hasattr(K, "verify_run"):
+        K.verify_run(info)
+
+
 def find_experiment(exp_id: str, root: Path = ROOT) -> Path:
     exp_root = root / "experiments"
     hits = sorted(p for p in exp_root.iterdir() if p.is_dir() and (p.name == exp_id or p.name.startswith(exp_id + "-")))
@@ -246,6 +253,7 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
             err = json.loads((tmp / "error.json").read_text())["error"] if (tmp / "error.json").exists() else f"exit {rc}"
             raise RuntimeError(err)
         info = json.loads((tmp / "info.json").read_text())
+        verify_run(K, info)
         result = K.score(tmp, split="dev")
         failed = next((c for c in result.get("checks") or [] if c.get("passed") is False), None)
         if failed:
@@ -305,6 +313,11 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
     sd_txt = "n/a" if sd is None else f"{sd:.4f}"
     print(f"{eid}: {C.primary_name(cfg)} = {metric:.4f} ± {sd_txt} -> {status}"
           f"{'' if d_best is None else f' (delta vs best {d_best:+.4f}, noise band {k}×sd)'}{note}")
+    train = ((result or {}).get("train") or {}).get(C.primary_name(cfg)) or {}
+    if train.get("value") is not None:
+        gap = result.get("overfit_gap")
+        print(f"{eid}: train {C.primary_name(cfg)} = {train['value']:.4f}, validation {metric:.4f}"
+              + ("" if gap is None else f" (train - validation gap {gap:+.4f}; larger means more overfitting)"))
     if champ and status == "keep" and champ.get("experiment", "").split("-")[0] != eid:
         print(f"Note: the new best {eid} differs from the champion {champ['experiment']}; "
               f"the modeler decides whether to run `supermodel crown {eid} --reason ...`.")

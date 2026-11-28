@@ -85,6 +85,13 @@ def rmse(y_true, y_pred, **_):
     return float(np.sqrt(np.mean((_arr(y_true) - _arr(y_pred)) ** 2)))
 
 
+def pinball(y_true, y_pred, q=0.5, **_):
+    """Quantile (pinball) loss at quantile q; scored on the q__<q> prediction column when there is one."""
+    import numpy as _np
+    d = _np.asarray(y_true, float) - _np.asarray(y_pred, float)
+    return float(_np.mean(_np.maximum(q * d, (q - 1) * d)))
+
+
 def mae(y_true, y_pred, **_):
     return float(np.mean(np.abs(_arr(y_true) - _arr(y_pred))))
 
@@ -180,6 +187,7 @@ METRICS = {
     "calibration_error": (calibration_error, "lower", "binary_score"),
     "rmse": (rmse, "lower", "value"),
     "mae": (mae, "lower", "value"),
+    "pinball": (pinball, "lower", "quantile"),
     "r2": (r2, "higher", "value"),
     "wape": (wape, "lower", "value"),
     "bias": (bias, "none", "value"),
@@ -191,10 +199,17 @@ METRICS = {
 
 
 def custom_metric(name: str):
-    """Custom metrics are plain functions defined in this file, referenced as custom:<fn>."""
-    fn = globals().get(name)
+    """Custom metrics, referenced as custom:<fn>: a function in eval/custom_metrics.py (the project's own file,
+    frozen with eval/; set fn.direction = "lower" / fn.kind as needed), or one defined in this file."""
+    fn = None
+    try:
+        import importlib
+        fn = getattr(importlib.import_module("eval.custom_metrics"), name, None)
+    except ModuleNotFoundError:
+        pass
+    fn = fn or globals().get(name)
     if fn is None or not callable(fn):
-        raise KeyError(f"custom metric '{name}' is not defined in eval/metrics.py")
+        raise KeyError(f"custom metric '{name}' is not defined in eval/custom_metrics.py")
     return fn, getattr(fn, "direction", "higher"), getattr(fn, "kind", "value")
 
 
@@ -206,6 +221,9 @@ def resolve(name: str):
     if base not in METRICS:
         raise KeyError(f"unknown metric '{name}'")
     fn, direction, kind = METRICS[base]
+    if base == "pinball":
+        q = float(k or 0.5)
+        return (lambda *a, _fn=fn, **kw: _fn(*a, q=q, **kw)), direction, kind
     if k:
         kk = int(k)
         return (lambda *a, _fn=fn, **kw: _fn(*a, k=kk, **kw)), direction, kind

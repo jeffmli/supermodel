@@ -48,8 +48,14 @@ def train_folds(exp_id: str, out_dir: Path, root: Path = ROOT) -> dict:
     exp_cfg = load_exp_config(exp_dir)
     dev = D.load_dev(root)
     plan = D.load_fold_plan(root)
-    oof, fold_info = fit_folds(cfg, exp_cfg, dev, plan, out_dir)
+    import inspect
+    train_preds = []
+    extra = {"train_preds": train_preds} if "train_preds" in inspect.signature(fit_folds).parameters else {}
+    oof, fold_info = fit_folds(cfg, exp_cfg, dev, plan, out_dir, **extra)
     oof.to_parquet(out_dir / "oof.parquet", index=False)
+    if train_preds:
+        import pandas as pd
+        pd.concat(train_preds, ignore_index=True).to_parquet(out_dir / "train_oof.parquet", index=False)
     info = {"experiment": exp_dir.name, "folds": fold_info, "model": exp_cfg["estimator"]["name"]}
     (out_dir / "fold_info.json").write_text(json.dumps(info, indent=2, default=str))
     return info

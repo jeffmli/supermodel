@@ -17,6 +17,7 @@ The unit of work is a model class (steps + estimator) in modeling/. Train, predi
 New preprocessing/features -> modeling/steps/, new algorithms -> modeling/estimators/,
 new structure -> modeling/model_classes/. experiments/ holds config and results only. Never write Python there.
 Never compute metrics yourself; runner/run.py scores with eval/evaluate.py.
+After any eval or split change, before the first experiment: print the runner's actual per-fold training ranges and row counts (`supermodel splits`, then the first run's fold lines), and check that expanding folds grow. `supermodel status` shows training rows per fold for the latest run.
 Never pass validation rows to fit, including for early stopping.
 Before the modeler freezes, run `supermodel freeze` yourself: without a terminal it runs every freeze check and writes nothing, so fix what it reports first. Add `--accept-suggestions` only after the modeler confirms the suggested values in chat. The final `supermodel freeze` (holdout passphrase, sudo), pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
 A result within metric_sd is inconclusive, not an improvement. Say so plainly.

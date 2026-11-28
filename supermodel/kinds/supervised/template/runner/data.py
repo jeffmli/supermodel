@@ -24,12 +24,12 @@ def load_dev(root: Path = ROOT) -> pd.DataFrame:
 
 
 def load_fold_plan(root: Path = ROOT) -> dict:
-    """The fold plan; with a membership table (folds.parquet) it is attached as plan["_membership"]."""
-    plan = json.loads((root / "eval" / "splits" / "folds.json").read_text())
-    mem = root / "eval" / "splits" / "folds.parquet"
-    if mem.exists():
-        plan["_membership"] = pd.read_parquet(mem)
-    return plan
+    """The fold plan, read by the loader frozen with the split code (format and hash checked)."""
+    import importlib
+    bs = importlib.import_module("eval.build_splits")
+    if hasattr(bs, "load_plan"):
+        return bs.load_plan(root)
+    return json.loads((root / "eval" / "splits" / "folds.json").read_text())
 
 
 def split_frame(df: pd.DataFrame, cfg: dict, feature_cols: list[str] | None = None, with_target: bool = True):
@@ -61,7 +61,7 @@ def folds(dev: pd.DataFrame, plan: dict):
     for k in range(plan["n_folds"]):
         if "_membership" in plan:
             tr, va = bs.fold_masks(dev, plan, k)
-        else:  # frozen before the membership table existed
+        else:  # frozen before the membership table existed (training_mask fails closed on anything unknown)
             tr, va = bs.training_mask(dev, plan, k), (dev["fold"] == k).to_numpy()
         yield k, tr, va
 
@@ -74,10 +74,11 @@ def inner_split_spec(cfg: dict, seed: int = 0):
                           stratify=pol in ("stratified", "stratified_group"), gap=s.get("gap"), seed=seed)
 
 
-def prediction_frame(model, X, meta, task_type: str, classes=None, history=None) -> pd.DataFrame:
+def prediction_frame(model, X, meta, task_type: str, classes=None, history=None, quantiles=None) -> pd.DataFrame:
     """Predictions in the evaluate.py format, indexed by row_id. Rejects output whose
     index doesn't match the input rows. `history` (actuals before a forecast origin) is
-    passed through only under rolling-origin evaluation."""
+    passed through only under rolling-origin evaluation. With task.quantiles, the model's
+    predict_quantiles(X, meta, quantiles) adds one `q__<q>` column per quantile."""
     extra = {} if history is None else {"history": history}
     if task_type == "classification":
         proba = model.predict_proba(X, meta, **extra)
@@ -94,6 +95,15 @@ def prediction_frame(model, X, meta, task_type: str, classes=None, history=None)
         if not p.index.equals(X.index):
             raise ValueError("prediction index does not match the input row_ids")
         out = pd.DataFrame({"pred": pd.Series(p).to_numpy(dtype=float)}, index=X.index)
+        if quantiles:
+            fn = getattr(model, "predict_quantiles", None)
+            if fn is None:
+                raise ValueError("task.quantiles is set but the model has no predict_quantiles(X, meta, quantiles)")
+            q = fn(X, meta, list(quantiles), **extra)
+            if not q.index.equals(X.index) or list(q.columns) != list(quantiles):
+                raise ValueError("predict_quantiles must return one column per quantile, in order, indexed by row_id")
+            for c in quantiles:
+                out[f"q__{c}"] = q[c].to_numpy(dtype=float)
     out.insert(0, "row_id", X.index.to_numpy())
     return out.reset_index(drop=True)
 
@@ -108,7 +118,8 @@ def rolling_predictions(model, frame: pd.DataFrame, blocks, cfg: dict, feature_c
             raise ValueError("rolling-origin history overlaps the rows being forecast")
         Xb, _, mb = split_frame(frame[block], cfg, feature_cols=feature_cols, with_target=False)
         hX, hy, hm = split_frame(frame[hist], cfg, feature_cols=feature_cols)
-        parts.append(prediction_frame(model, Xb, mb, task_type, history=History(hX, hy, hm)))
+        parts.append(prediction_frame(model, Xb, mb, task_type, history=History(hX, hy, hm),
+                                      quantiles=cfg["task"].get("quantiles")))
     if not parts:
         raise ValueError("no rows to forecast")
     return pd.concat(parts, ignore_index=True)

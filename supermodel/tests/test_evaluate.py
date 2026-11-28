@@ -116,3 +116,68 @@ def test_regression_constant_rmse(template_project, tmp_path):
     d = res.dev[res.dev["fold"] >= 0]
     expected = np.mean([np.sqrt(np.mean(d[d["fold"] == k]["y"] ** 2)) for k in range(4)])
     assert r["primary"]["value"] == pytest.approx(expected)
+
+
+# ------------------------------------------------------------------ hooks instead of engine edits
+def _with_metric(root, **metric):
+    import json
+    mp = root / "eval" / "manifest.json"
+    m = json.loads(mp.read_text())
+    m["config"]["metric"] = {**m["config"]["metric"], **metric}
+    mp.write_text(json.dumps(m))
+
+
+def test_custom_metric_from_the_projects_own_file(template_project, tmp_path):
+    import sys
+    from pathlib import Path
+    from eval import metrics
+    root, res = make_frozen(tmp_path, task="regression")
+    custom = Path(metrics.__file__).parent / "custom_metrics.py"  # the imported eval/ package
+    custom.write_text("def max_abs(y_true, y_pred, **_):\n    import numpy as np\n"
+                      "    return float(np.max(np.abs(np.asarray(y_true) - np.asarray(y_pred))))\n"
+                      "max_abs.direction = 'lower'\n")
+    sys.modules.pop("eval.custom_metrics", None)
+    try:
+        _with_metric(root, secondary=["custom:max_abs"])
+        from eval.evaluate import evaluate
+        r = evaluate(good_preds(res, task="regression"), root=root)
+        assert r["secondary"]["custom:max_abs"]["value"] > 0
+        assert metrics.resolve("custom:max_abs")[1] == "lower"
+    finally:
+        custom.unlink()
+        sys.modules.pop("eval.custom_metrics", None)
+
+
+def test_metric_filter_scores_a_subset(template_project, tmp_path):
+    root, res = make_frozen(tmp_path, task="regression")
+    from eval.evaluate import evaluate
+    full = evaluate(good_preds(res, task="regression"), root=root)
+    _with_metric(root, filter="g < 20")
+    part = evaluate(good_preds(res, task="regression"), root=root)
+    assert part["n_rows"] < full["n_rows"]
+    _with_metric(root, filter="g < -1")
+    with pytest.raises(Exception, match="no rows"):
+        evaluate(good_preds(res, task="regression"), root=root)
+
+
+def test_quantile_columns_score_pinball(template_project, tmp_path):
+    root, res = make_frozen(tmp_path, task="regression")
+    preds = good_preds(res, task="regression")
+    preds["q__0.9"] = 1.0
+    _with_metric(root, secondary=["pinball@0.9", "pinball@0.5"])
+    from eval.evaluate import evaluate
+    r = evaluate(preds, root=root)
+    assert r["secondary"]["pinball@0.9"]["value"] != r["secondary"]["pinball@0.5"]["value"]
+
+
+def test_training_scores_and_overfit_gap(template_project, tmp_path):
+    from eval.evaluate import score_training, train_summary
+    root, res = make_frozen(tmp_path, task="regression")
+    import json
+    cfg = json.loads((root / "eval" / "manifest.json").read_text())["config"]
+    dev = res.dev
+    pred = pd.DataFrame({"row_id": dev["row_id"], "pred": dev["y"]})  # memorized: perfect on training rows
+    s = score_training(pred, dev[["row_id", "y", "g"]], cfg)
+    assert s["rmse"] == pytest.approx(0.0) and s["mae"] == pytest.approx(0.0)
+    summary = train_summary([{"train_score": s}, {"train_score": {"rmse": 0.2, "mae": None}}], cfg)
+    assert summary["rmse"]["value"] == pytest.approx(0.1) and summary["mae"]["per_fold"] == [0.0, None]

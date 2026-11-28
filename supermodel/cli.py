@@ -260,6 +260,33 @@ def cmd_status(a):
     return 0
 
 
+def cmd_engine(a):
+    from supermodel import scaffold
+    root = _root(a)
+    try:
+        if a.diff:
+            print(scaffold.engine_diff(root, a.diff) or f"{a.diff} matches the installed supermodel.")
+            return 0
+        if a.merged:
+            scaffold.mark_merged(root, a.merged)
+            print(f"Recorded {a.merged} as merged with the installed supermodel version.")
+            return 0
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    stale = scaffold.stale_edited_engine_files(root)
+    dirty = scaffold.package_dirty()
+    if dirty:
+        print("The installed supermodel checkout has uncommitted template changes; projects are not refreshed from it.")
+    if not stale:
+        print("Engine files are current (unedited ones update at the next freeze).")
+        return 0
+    print("Edited engine files whose supermodel template changed since (they block freeze):")
+    for rel in stale:
+        print(f"  {rel}   (supermodel engine --diff {rel})")
+    return 1
+
+
 def cmd_env(a):
     from supermodel import venv
     return venv.ensure(_root(a), recreate=a.recreate)
@@ -474,6 +501,10 @@ def build_parser():
     p.set_defaults(fn=cmd_predict)
 
     sub.add_parser("status", help="best vs champion, recent runs, next steps").set_defaults(fn=cmd_status)
+    p = sub.add_parser("engine", help="engine files (eval/, runner/) that were edited here and changed upstream")
+    p.add_argument("--diff", metavar="FILE", help="show the diff from this project's copy to the installed version")
+    p.add_argument("--merged", metavar="FILE", help="record that FILE now includes the installed version's changes")
+    p.set_defaults(fn=cmd_engine)
     p = sub.add_parser("env", help="create or repair the project's .venv (supermodel, marimo, ipykernel, "
                                    "declared dependencies); re-run after adding dependencies")
     p.add_argument("--recreate", action="store_true", help="delete and rebuild .venv")

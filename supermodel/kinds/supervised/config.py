@@ -154,7 +154,10 @@ def validate_sections(cfg: dict, complete: bool) -> None:
     apply_defaults(cfg)
     task = _section(cfg, "task", True)
     _known_keys(task, "task", {"type", "target", "id_cols", "features", "exclude", "query_col",
-                               "time_col", "series_col", "classes"})
+                               "time_col", "series_col", "classes", "quantiles"})
+    if "quantiles" in task:
+        _check(isinstance(task["quantiles"], list) and all(_is_num(q) and 0 < q < 1 for q in task["quantiles"]),
+               "task.quantiles", "must be a list of quantiles in (0, 1), e.g. [0.1, 0.5, 0.9]")
     _check("type" in task, "task.type", "required")
     _check(task["type"] in TASK_TYPES, "task.type", f"must be one of {TASK_TYPES}")
     _check(isinstance(task.get("target"), str), "task.target", "required string")
@@ -241,7 +244,9 @@ def validate_sections(cfg: dict, complete: bool) -> None:
 
     metric = _section(cfg, "metric", complete)
     if metric is not None:
-        _known_keys(metric, "metric", {"primary", "aggregation", "direction", "secondary", "segments"})
+        _known_keys(metric, "metric", {"primary", "aggregation", "direction", "secondary", "segments", "filter"})
+        if "filter" in metric:
+            _check(isinstance(metric["filter"], str), "metric.filter", "must be a pandas query string")
         if complete:
             for f in ("primary", "aggregation", "direction"):
                 _check(f in metric, f"metric.{f}", "required")

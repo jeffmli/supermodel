@@ -13,8 +13,11 @@ The legacy keys (split.policy, holdout.method) are mapped onto the same model by
 """
 from __future__ import annotations
 
+import hashlib
 import importlib
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -41,6 +44,10 @@ ORDERED_BLOCKS = ("window", "rows", "period", "cutoffs")
 BLOCKS = ORDERED_BLOCKS + ("group", "random", "column", "custom")
 HOLDOUT_BY = ("window", "rows", "period", "cutoffs", "group", "random")
 TRAIN, VAL = 1, 2
+PLAN_FORMAT = 2
+# Legacy plans (no membership table) whose rule is "train on every other fold". Anything else
+# without a membership table is refused: failing open here once trained season folds on the future.
+OTHER_FOLDS_POLICIES = ("random", "stratified", "group", "stratified_group", "predefined")
 
 
 # ------------------------------------------------------------------ time helpers
@@ -563,7 +570,7 @@ def build_folds(dev: pd.DataFrame, cfg: dict) -> dict:
         col[tr] = TRAIN
         col[va] = VAL
         membership[f"f{k}"] = col
-        f = {"fold": k, "label": lab, "status": "ok"}
+        f = {"fold": k, "label": lab, "status": "ok", "n_train": int(tr.sum()), "n_val": int(va.sum())}
         if o is not None:
             f.update(val_lo=ser_time(o[va].min()), val_hi=ser_time(o[va].max()),
                      train_lo=ser_time(o[tr].min()), train_hi=ser_time(o[tr].max()))
@@ -597,8 +604,17 @@ def fold_masks(dev: pd.DataFrame, plan: dict, k: int) -> tuple[np.ndarray, np.nd
     return col == TRAIN, col == VAL
 
 
+def _require_membership(plan: dict) -> None:
+    if plan.get("format", 1) >= 2 and "_membership" not in plan:
+        raise SplitError("this fold plan stores its folds in eval/splits/folds.parquet, but the plan was loaded "
+                         "without it. Load plans with eval.build_splits.load_plan(root); an older or edited "
+                         "runner/data.py can't read this format (run `supermodel engine` to see the diff).")
+
+
 def training_mask(dev: pd.DataFrame, plan: dict, k: int) -> np.ndarray:
-    """Rows allowed to train fold k (membership table; legacy time plans without one use their bounds)."""
+    """Rows allowed to train fold k. Fails closed: an ordered or unknown plan never falls back to
+    'train on every other fold'."""
+    _require_membership(plan)
     if "_membership" in plan:
         return fold_masks(dev, plan, k)[0]
     if plan.get("policy") == "time":
@@ -608,14 +624,95 @@ def training_mask(dev: pd.DataFrame, plan: dict, k: int) -> np.ndarray:
         if f.get("train_lo") is not None:
             m &= t > parse_time(f["train_lo"], t)
         return m.to_numpy()
-    fold = dev["fold"].to_numpy()
-    return (fold != k) & (fold >= 0)
+    if plan.get("policy") in OTHER_FOLDS_POLICIES and not plan.get("order_by"):
+        fold = dev["fold"].to_numpy()
+        return (fold != k) & (fold >= 0)
+    raise SplitError(f"fold plan policy '{plan.get('policy')}' has no membership table and no known training "
+                     "rule; refusing to guess which rows train")
 
 
 def validation_mask(dev: pd.DataFrame, plan: dict, k: int) -> np.ndarray:
+    _require_membership(plan)
     if "_membership" in plan:
         return fold_masks(dev, plan, k)[1]
     return (dev["fold"] == k).to_numpy()
+
+
+# ------------------------------------------------------------------ one loader, and the runner's folds checked
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def save_plan(plan: dict, splits_dir: Path) -> dict:
+    """Write folds.json (+ folds.parquet); the plan records the format and the membership file's hash."""
+    splits_dir = Path(splits_dir)
+    out = {k: v for k, v in plan.items() if k != "_membership"}
+    if "_membership" in plan:
+        plan["_membership"].to_parquet(splits_dir / "folds.parquet", index=False)
+        out["membership_sha256"] = _sha256(splits_dir / "folds.parquet")
+    (splits_dir / "folds.json").write_text(json.dumps(out, indent=2, default=str))
+    return out
+
+
+def load_plan(root: Path) -> dict:
+    """The only way to read a fold plan: checks the format version and the membership file's hash."""
+    splits = Path(root) / "eval" / "splits"
+    plan = json.loads((splits / "folds.json").read_text())
+    fmt = plan.get("format", 1)
+    if fmt > PLAN_FORMAT:
+        raise SplitError(f"fold plan format {fmt} is newer than this eval/build_splits.py understands ({PLAN_FORMAT})")
+    if fmt >= 2:
+        mem = splits / "folds.parquet"
+        if not mem.exists():
+            raise SplitError("fold plan format 2 needs eval/splits/folds.parquet, which is missing")
+        if plan.get("membership_sha256") and _sha256(mem) != plan["membership_sha256"]:
+            raise SplitError("eval/splits/folds.parquet does not match the hash recorded in folds.json")
+        plan["_membership"] = pd.read_parquet(mem)
+    return plan
+
+
+def fold_ranges(dev: pd.DataFrame, plan: dict, tr: np.ndarray, va: np.ndarray) -> dict:
+    """What a fold actually trains and validates on: counts and order ranges (for fold_info)."""
+    out = {"n_train": int(tr.sum()), "n_val": int(va.sum())}
+    o_col = plan.get("order_by") or plan.get("time_col")
+    if o_col and o_col in dev.columns and tr.any() and va.any():
+        out["train_range"] = [str(dev.loc[tr, o_col].min()), str(dev.loc[tr, o_col].max())]
+        out["val_range"] = [str(dev.loc[va, o_col].min()), str(dev.loc[va, o_col].max())]
+    return out
+
+
+def check_fold_before_fit(dev: pd.DataFrame, plan: dict, k: int, tr: np.ndarray, va: np.ndarray) -> None:
+    """Run by the runner before fitting fold k: the masks it is about to use match the frozen plan,
+    and (ordered plans) the latest training row is more than the gap before the earliest validation row."""
+    metas = plan.get("folds") or []
+    meta = metas[k] if k < len(metas) else {}
+    for key, got in (("n_train", int(tr.sum())), ("n_val", int(va.sum()))):
+        if meta.get(key) is not None and int(meta[key]) != got:
+            raise SplitError(f"fold {k}: the runner's folds have {key}={got}, the frozen plan says {meta[key]}; "
+                             "the runner is not reading the frozen folds (stale or edited runner/data.py?)")
+    o_col = plan.get("order_by") or (plan.get("time_col") if plan.get("policy") == "time" else None)
+    if o_col and plan.get("train_on", "past") == "past" and tr.any() and va.any():
+        o = dev[o_col]
+        gap = _gap_spec((plan.get("split") or {}).get("gap"))
+        latest, earliest = o[tr].max(), o[va].min()
+        d = to_delta(gap[1], o) if gap and gap[0] == "duration" else None
+        if (latest + d >= earliest) if d is not None else (latest >= earliest):
+            raise SplitError(f"fold {k}: leakage: latest training {o_col} {latest} is not before the earliest "
+                             f"validation {o_col} {earliest}" + (f" minus the gap {gap[1]}" if d is not None else ""))
+
+
+def verify_fold_info(root: Path, fold_info: list | None) -> None:
+    """Run by runner/run.py after a run: the folds the worker trained on are the frozen ones."""
+    plan = load_plan(root)
+    if plan.get("format", 1) < 2 and not fold_info:
+        return  # frozen before folds were verified
+    if not fold_info or len(fold_info) != plan["n_folds"]:
+        raise SplitError(f"the run reported {len(fold_info or [])} folds; the frozen plan has {plan['n_folds']}")
+    for k, (meta, got) in enumerate(zip(plan["folds"], fold_info)):
+        for key in ("n_train", "n_val"):
+            if meta.get(key) is not None and got.get(key) != meta[key]:
+                raise SplitError(f"fold {k}: the run trained with {key}={got.get(key)}, the frozen plan says "
+                                 f"{meta[key]}; the runner did not use the frozen folds, so this run is not scored")
 
 
 def rolling_origins(t: pd.Series, forecast: np.ndarray, horizon):

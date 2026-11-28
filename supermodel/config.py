@@ -43,7 +43,7 @@ GROUP_POLICIES = ("group", "stratified_group")
 METRIC_DIRECTIONS = {
     "roc_auc": "higher", "pr_auc": "higher", "log_loss": "lower", "accuracy": "higher",
     "macro_f1": "higher", "calibration_error": "lower",
-    "rmse": "lower", "mae": "lower", "r2": "higher",
+    "rmse": "lower", "mae": "lower", "r2": "higher", "pinball": "lower",
     "ndcg": "higher", "map": "higher", "recall": "higher",
     "wape": "lower", "mase": "lower", "bias": "none",
 }

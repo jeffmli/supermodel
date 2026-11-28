@@ -82,9 +82,10 @@ def evaluate(root, scratch, cfg, method, model):
     dest = scratch / "eval/splits"
     dest.mkdir(parents=True)
     dev.to_parquet(dest / "dev.parquet", index=False)
-    (dest / "folds.json").write_text(json.dumps({k: v for k, v in plan.items() if k != "_membership"}, default=str))
-    if "_membership" in plan:
-        plan["_membership"].to_parquet(dest / "folds.parquet", index=False)
+    if hasattr(bs, "save_plan"):
+        bs.save_plan(plan, dest)
+    else:
+        (dest / "folds.json").write_text(json.dumps(plan, default=str))
     classes = (sorted(dev[cfg["task"]["target"]].dropna().unique().tolist())
                if cfg["task"]["type"] == "classification" else None)
     manifest = dict(eval_version="development", config=cfg, meta_columns=config.meta_columns(cfg), classes=classes)
@@ -94,8 +95,20 @@ def evaluate(root, scratch, cfg, method, model):
     else:
         # Older scaffold: use the packaged runner without replacing project files.
         from supermodel.kinds.supervised.template.runner.folds import fit_folds
-    predictions, folds = fit_folds(cfg, model, dev, plan)
+    import inspect
+    train_preds = []
+    extra = {"train_preds": train_preds} if "train_preds" in inspect.signature(fit_folds).parameters else {}
+    predictions, folds = fit_folds(cfg, model, dev, plan, **extra)
     result = score(predictions, root=scratch)
+    from eval import evaluate as ev
+    if hasattr(ev, "score_training_folds") and train_preds:
+        train = ev.train_summary(ev.score_training_folds(pd.concat(train_preds, ignore_index=True), dev, cfg,
+                                                         classes), cfg)
+        if train:
+            result["train"] = train
+            tv, vv = (train.get(result["primary"]["name"]) or {}).get("value"), result["primary"]["value"]
+            if tv is not None and vv is not None:
+                result["overfit_gap"] = (tv - vv) if result.get("direction", "higher") == "higher" else (vv - tv)
     plan = {k: v for k, v in plan.items() if k != "_membership"}
     return result, dict(data_sha256=integrity.sha256_file(source), frozen_dev=frozen, fold_plan=plan,
                         folds=folds, membership=dev[["row_id", "fold"]].values.tolist())

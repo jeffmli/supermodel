@@ -87,13 +87,17 @@ def run(root, args):
         for filename, data in (("methodology.json", record), ("results.json", result)):
             (bundle / filename).write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
         primary = score["primary"]
+        tv = ((score.get("train") or {}).get(primary["name"]) or {}).get("value")
+        train_line = "" if tv is None else (f"train {primary['name']}: {tv:.6g} (train - validation gap "
+                                            f"{score.get('overfit_gap', 0):+.6g}; larger means more overfitting)\n\n")
         (bundle / "report.md").write_text(
-            f"# Development backtest {run_id}\n\n{primary['name']}: {primary['value']:.6g}\n\n"
+            f"# Development backtest {run_id}\n\n{primary['name']}: {primary['value']:.6g}\n\n{train_line}"
             f"Strategy `{strategy}`: {record['reason']}.\n\n"
             f"## Evaluation method\n\n```json\n{json.dumps(method, indent=2)}\n```\n\n"
             "[Methodology](methodology.json) · [Scores and selection](results.json)\n")
         bundle.rename(archive / run_id)
-    print(f"{primary['name']}: {primary['value']:.6g} · strategy {strategy}\n{archive / run_id / 'report.md'}")
+    print(f"{primary['name']}: {primary['value']:.6g}" + ("" if tv is None else f" (train {tv:.6g}, gap "
+          f"{score.get('overfit_gap', 0):+.6g})") + f" · strategy {strategy}\n{archive / run_id / 'report.md'}")
     links = experiment / "backtests"
     links.mkdir(exist_ok=True)
     (links / f"{run_id}.md").write_text(

@@ -75,3 +75,17 @@ Nine dataset shapes, each built through the checks: continuous daily data, seaso
 3. Config: new keys, defaults, legacy mapping.
 4. Degenerate handling, actionable errors, fold-table preview (`supermodel splits`).
 5. Suggestions and drift warnings; tests across the nine shapes.
+
+## Fold integrity (added after an incident)
+
+Freeze refreshed `eval/build_splits.py` to the new fold format but kept an edited `runner/data.py` that read the old one; `training_mask` failed open ("train on every other fold") and season folds trained on future seasons for 13 runs. The summary looked right because freeze validated the in-memory plan, not what the runner loads. Now:
+
+1. **Fail closed.** A format-2 plan without its membership table, or a legacy plan with an unknown rule, raises. "Every other fold" applies only to legacy random, stratified, group, stratified_group and predefined plans without an order column.
+2. **One loader** (`load_plan`, frozen in `eval/build_splits.py`) checks the plan format and the membership file's sha256 recorded in `folds.json`. `runner/data.py` delegates to it.
+3. **The runner's real folds are checked.** Freeze writes the folds to a scratch copy and reads them back through the project's own `runner/data.py`; per-fold counts and ranges must match the summary. Every run, `runner/run.py` passes the worker's fold info to the frozen `verify_fold_info`; a mismatch is a crash row.
+4. **Leakage check before each fit** (`check_fold_before_fit`): counts match the frozen plan, and the latest training row is more than the gap before the earliest validation row.
+5. **Stale edited engine files block freeze**, with nothing refreshed: `supermodel engine` lists them, `--diff FILE` shows the change, `--merged FILE` records the merge.
+6. **Hooks instead of engine edits:** `eval/custom_metrics.py` (`custom:<fn>`), `metric.filter`, `task.quantiles` + `pinball@q`.
+7. **Training size everywhere:** per-fold `n_train` and training ranges in the run output, `fold_info.json` and `supermodel status`, with a warning when expanding folds don't grow.
+8. **No refreshing from an uncommitted package checkout.**
+9. **Tests** (`test_fold_integrity.py`): {edited, unedited, stale, old reader} runners × {window, rows, season} plans, and a leakage test that shuffles future targets and checks predictions don't change.

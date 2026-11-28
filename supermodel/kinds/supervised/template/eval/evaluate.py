@@ -81,6 +81,7 @@ def validate_predictions(pred: pd.DataFrame, truth: pd.DataFrame, manifest: dict
     extra = [c for c in pred.columns if c.startswith("proba__") and c not in cols]
     if extra or (len(cols) > 1 and [c for c in pred.columns if c.startswith("proba__")] != cols):
         raise PredictionError(f"probability columns must be exactly {cols} in that order")
+    cols = cols + [c for c in pred.columns if c.startswith("q__")]
     vals = pred[cols].to_numpy(dtype=float)
     if not np.isfinite(vals).all():
         raise PredictionError("predictions contain NaN or infinite values")
@@ -107,6 +108,11 @@ def _score(name: str, df: pd.DataFrame, manifest: dict) -> float:
             proba = df[[f"proba__{c}" for c in classes]].to_numpy(dtype=float)
             return fn(y_idx, proba)
         return fn(y_idx, df["pred"].to_numpy(dtype=float))
+    if kind == "quantile":
+        col = f"q__{float(name.partition('@')[2] or 0.5)}"
+        col = col if col in df.columns else next((c for c in df.columns if c.startswith("q__")
+                                                  and float(c[3:]) == float(col[3:])), "pred")
+        return fn(y, df[col].to_numpy(dtype=float))
     p = df["pred"].to_numpy(dtype=float)
     if kind == "ranking":
         return fn(y, p, groups=df[task["query_col"]].to_numpy(), row_ids=df["row_id"].to_numpy())
@@ -127,6 +133,58 @@ def _summarize(name: str, df: pd.DataFrame, manifest: dict, split: str, aggregat
     std = float(np.std(per_fold, ddof=1)) if len(per_fold) > 1 else 0.0
     value = _score(name, df, manifest) if aggregation == "pooled" else float(np.mean(per_fold))
     return {"name": name, "value": float(value), "std": std, "per_fold": [float(x) for x in per_fold]}
+
+
+TRAIN_SCORE_MAX_ROWS = 100_000
+
+
+def score_training(pred: pd.DataFrame, truth: pd.DataFrame, cfg: dict, classes=None) -> dict:
+    """In-sample scores on a fold's own training rows, with the same metrics as validation, so a run
+    can report train beside validation (overfitting). `truth` has row_id, the target and meta columns.
+    Metrics that fail on a training sample are reported as None."""
+    df = truth.merge(pred, on="row_id", how="inner")
+    m = cfg["metric"]
+    if m.get("filter"):
+        try:
+            df = df.query(m["filter"])
+        except Exception:  # noqa: BLE001
+            pass
+    manifest = {"config": cfg, "classes": list(classes) if classes is not None else None}
+    out = {}
+    for name in [m["primary"]] + list(m.get("secondary") or []):
+        try:
+            out[name] = float(_score(name, df, manifest))
+        except Exception:  # noqa: BLE001 - e.g. a ranking metric without groups in the sample
+            out[name] = None
+    return out
+
+
+def score_training_folds(train_preds: pd.DataFrame, dev: pd.DataFrame, cfg: dict, classes=None) -> list[dict]:
+    """Per-fold in-sample scores from the training-row predictions a run wrote (train_oof.parquet)."""
+    keep = ["row_id", cfg["task"]["target"]] + [c for c in dev.columns
+                                               if c in _meta_columns(cfg) and c not in ("row_id", "fold")]
+    truth = dev[list(dict.fromkeys(keep))]
+    return [{"fold": int(k), "train_score": score_training(part.drop(columns=["fold"]), truth, cfg, classes)}
+            for k, part in train_preds.groupby("fold")]
+
+
+def _meta_columns(cfg: dict) -> list[str]:
+    from supermodel import config as C
+    return C.meta_columns(cfg)
+
+
+def train_summary(fold_info: list | None, cfg: dict) -> dict | None:
+    """Mean train score per metric across folds (each entry has a "train_score" mapping)."""
+    folds = [f.get("train_score") for f in fold_info or [] if f.get("train_score")]
+    if not folds:
+        return None
+    names = list(dict.fromkeys(k for f in folds for k in f))
+    summary = {}
+    for name in names:
+        vals = [f.get(name) for f in folds]
+        ok = [v for v in vals if v is not None]
+        summary[name] = {"value": float(np.mean(ok)) if ok else None, "per_fold": vals}
+    return summary
 
 
 def evaluate(predictions: pd.DataFrame, split: str = "dev", y_true: pd.DataFrame | None = None,
@@ -151,6 +209,14 @@ def evaluate(predictions: pd.DataFrame, split: str = "dev", y_true: pd.DataFrame
         raise PredictionError(f"unknown split '{split}'")
     merged = validate_predictions(predictions, truth, manifest, split)
     m = cfg["metric"]
+    if m.get("filter"):  # score only the rows the modeler cares about, e.g. "season_type == 'REG'"
+        try:
+            merged = merged.query(m["filter"])
+        except Exception as exc:  # noqa: BLE001
+            raise PredictionError(f"metric.filter {m['filter']!r} could not be applied ({exc}); it can use the "
+                                  "target and the meta columns (id, time, group columns)") from None
+        if merged.empty:
+            raise PredictionError(f"metric.filter {m['filter']!r} leaves no rows to score")
     agg = m.get("aggregation", "fold_mean")
     out = {
         "split": split,

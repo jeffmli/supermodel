@@ -231,7 +231,54 @@ def _build_checked(root: Path, cfg: dict):
         print(f"freeze refused: {exc}", file=sys.stderr)
         return None
     print(bs.format_table(res.summary) if hasattr(bs, "format_table") else json.dumps(res.summary, indent=2, default=str))
+    problems = runner_fold_mismatches(root, res)
+    if problems:
+        print("freeze refused: the runner would not train on these folds:\n  " + "\n  ".join(problems), file=sys.stderr)
+        return None
     return res
+
+
+def runner_fold_mismatches(root: Path, res) -> list[str]:
+    """Write the folds to a scratch copy and read them back through the project's own runner/data.py,
+    the code path every run uses. Its per-fold counts and ranges must match the summary."""
+    import shutil
+    import tempfile
+
+    from supermodel.modeler import _import_project
+    bs = _import_project(root, "eval.build_splits")
+    if not hasattr(bs, "save_plan"):
+        return []
+    try:
+        D = _import_project(root, "runner.data")
+    except Exception as exc:  # noqa: BLE001
+        return [f"runner/data.py does not import: {type(exc).__name__}: {exc}"]
+    tmp = Path(tempfile.mkdtemp(prefix="supermodel-folds-"))
+    try:
+        splits = tmp / "eval" / "splits"
+        splits.mkdir(parents=True)
+        res.dev.to_parquet(splits / "dev.parquet", index=False)
+        bs.save_plan(dict(res.fold_plan), splits)
+        import pandas as pd
+        dev = pd.read_parquet(splits / "dev.parquet")
+        plan = D.load_fold_plan(tmp)
+        got = list(D.folds(dev, plan))
+        out = []
+        if len(got) != len(res.summary["folds"]):
+            return [f"runner/data.py yields {len(got)} folds; the plan has {len(res.summary['folds'])}"]
+        for (k, tr, va), want in zip(got, res.summary["folds"]):
+            seen = bs.fold_ranges(dev, plan, tr, va)
+            for key in ("n_train", "n_val", "train_range", "val_range"):
+                if key in want and seen.get(key) != want[key]:
+                    out.append(f"fold {k}: runner {key}={seen.get(key)}, plan {key}={want[key]}")
+            try:
+                bs.check_fold_before_fit(dev, plan, k, tr, va)
+            except bs.SplitError as exc:
+                out.append(str(exc))
+        return out
+    except Exception as exc:  # noqa: BLE001 - a runner that can't read the folds is a mismatch
+        return [f"runner/data.py could not read the frozen folds: {type(exc).__name__}: {exc}"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def freeze_check(root: Path, cfg: dict) -> int:
@@ -274,10 +321,12 @@ def write_frozen(root: Path, cfg: dict, res, passphrase: str) -> dict:
     splits = root / "eval" / "splits"
     splits.mkdir(parents=True, exist_ok=True)
     res.dev.to_parquet(splits / "dev.parquet", index=False)
-    plan = {k: v for k, v in res.fold_plan.items() if k != "_membership"}
-    (splits / "folds.json").write_text(json.dumps(plan, indent=2, default=str))
-    if "_membership" in res.fold_plan:
-        res.fold_plan["_membership"].to_parquet(splits / "folds.parquet", index=False)
+    from supermodel.modeler import _import_project
+    bs = _import_project(root, "eval.build_splits")
+    if hasattr(bs, "save_plan"):
+        bs.save_plan(res.fold_plan, splits)
+    else:
+        (splits / "folds.json").write_text(json.dumps(res.fold_plan, indent=2, default=str))
     hold_X = res.holdout.drop(columns=[target])
     hold_y = res.holdout[["row_id", target]]
     # Encrypted straight from memory: the plaintext holdout never touches disk.
