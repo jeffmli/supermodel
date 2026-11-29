@@ -37,7 +37,31 @@ def _source_spec() -> list[str]:
     if (src / "pyproject.toml").exists():
         return ["-e", str(src)]
     from importlib import metadata
-    return [f"supermodel=={metadata.version('supermodel')}"]
+    dist = _distribution(metadata)
+    name, version = dist.metadata["Name"], dist.version
+    # Installed from a git URL or a local file: install from the same place (PEP 610 direct_url.json).
+    try:
+        direct = json.loads(dist.read_text("direct_url.json") or "null")
+    except (OSError, ValueError):
+        direct = None
+    if direct and direct.get("url"):
+        url, vcs = direct["url"], direct.get("vcs_info")
+        if vcs:
+            commit = vcs.get("commit_id") or vcs.get("requested_revision")
+            return [f"{name} @ {vcs['vcs']}+{url}" + (f"@{commit}" if commit else "")]
+        if not (direct.get("dir_info") or {}).get("editable"):
+            return [f"{name} @ {url}"]
+    return [f"{name}=={version}"]
+
+
+def _distribution(metadata):
+    """The installed distribution that provides the `supermodel` package (published as supermodel-ml)."""
+    for name in metadata.packages_distributions().get("supermodel", []) + ["supermodel-ml", "supermodel"]:
+        try:
+            return metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            continue
+    raise RuntimeError("cannot find the installed supermodel distribution")
 
 
 def _declared(root: Path) -> list[str]:

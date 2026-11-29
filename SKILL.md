@@ -7,10 +7,10 @@ description: Run trustworthy experiments by talking to Claude Code inside a Supe
 For new model requests, follow the model-development checklist in AGENTS.md: log the hypothesis, dataset and evaluation design in an E### experiment first, register the implementation under modeling/, then run that experiment through the runner and link its evidence.
 For a backtest, use `supermodel backtest`. Follow the project's backtest command guide when present. Apply the modeler's request, otherwise reuse the latest strategy or infer the first one from project configuration. No pin is needed for a development backtest.
 
-A repo scaffold plus engine (`uv tool install --editable <this folder> --with-executables-from marimo` gives the `supermodel` and `marimo` commands). The human leads; Claude routes each request to the right folder and command. Results are trustworthy by construction: splits and scoring are frozen and pinned outside the agent's reach, preprocessing and early stopping only ever see training rows, and the runner — never the agent — writes results.
+A repo scaffold plus engine (`uv tool install supermodel-ml --with-executables-from marimo` gives the `supermodel` and `marimo` commands). The human leads; Claude routes each request to the right folder and command. Results are trustworthy by construction: splits and scoring are frozen and pinned outside the agent's reach, preprocessing and early stopping only ever see training rows, and the runner — never the agent — writes results.
 
 ## Install (once per machine, by the modeler)
-1. `uv tool install --editable /path/to/supermodel --with-executables-from marimo` (Python ≥ 3.10).
+1. `uv tool install supermodel-ml --with-executables-from marimo` (Python ≥ 3.10; from a clone: `uv tool install --editable /path/to/supermodel --with-executables-from marimo`).
 2. The first `supermodel init` installs `/init-project` into `~/.claude/commands/` when it is missing (source: `supermodel/user_commands/init-project.md`).
 3. In a new project, after `/init-project`: `sudo supermodel install --project "$PWD"` writes the managed settings (`allowManagedHooksOnly`, deny rules) and root-owned hooks.
 

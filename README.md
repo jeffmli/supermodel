@@ -1,5 +1,7 @@
 # Supermodel
 
+[![PyPI](https://img.shields.io/pypi/v/supermodel-ml)](https://pypi.org/project/supermodel-ml/)
+
 **An agent-driven ML workspace. Run ML experiments with a coding agent, trust that the results are valid, and keep the project clean enough to understand months later.**
 
 Coding agents (Claude Code, Codex, or any harness that reads `AGENTS.md`) can already write model code. What they don't do on their own is keep an ML project in order. Supermodel gives the agent a structured workspace, a CLI and a set of rules, so you get two things at once:
@@ -109,17 +111,38 @@ utils/               throwaway scripts
 
 ## Installation
 
-Requires Python ≥ 3.10 and [uv](https://docs.astral.sh/uv/).
+Supermodel is on PyPI as [`supermodel-ml`](https://pypi.org/project/supermodel-ml/). The command and the Python import are both `supermodel`. It needs Python 3.10 or newer.
+
+**With uv (recommended).** This installs `supermodel` as a standalone tool, isolated from your other environments:
 
 ```bash
-# From a clone
-uv tool install --editable /path/to/supermodel --with-executables-from marimo
-
-# Or without cloning
-uv tool install git+https://github.com/jeffmli/supermodel.git --with-executables-from marimo
+uv tool install supermodel-ml --with-executables-from marimo
 ```
 
-This puts `supermodel` and `marimo` on your PATH. The first `supermodel init` also installs the `/init-project` command into Claude Code (`~/.claude/commands/`) if it's missing.
+Don't have uv? Install it with `curl -LsSf https://astral.sh/uv/install.sh | sh` (see the [uv docs](https://docs.astral.sh/uv/getting-started/installation/) for Windows).
+
+**With pip.** This installs into whichever environment is active:
+
+```bash
+pip install supermodel-ml
+```
+
+**Check it worked:**
+
+```bash
+supermodel --help
+```
+
+**Upgrade:** `uv tool upgrade supermodel-ml` (or `pip install -U supermodel-ml`).
+
+**Latest code or development:**
+
+```bash
+uv tool install git+https://github.com/jeffmli/supermodel.git --with-executables-from marimo   # latest main
+uv tool install --editable /path/to/supermodel --with-executables-from marimo                 # from a clone
+```
+
+Each project gets its own `.venv`, created by `supermodel init`, with the same supermodel you installed. The first `supermodel init` also adds the `/init-project` command to Claude Code (`~/.claude/commands/`) if it's missing.
 
 ## Agent harnesses
 

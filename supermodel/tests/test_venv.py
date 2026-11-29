@@ -54,3 +54,34 @@ def test_vscode_settings_are_not_overwritten(tmp_path):
     (tmp_path / ".vscode" / "settings.json").write_text('{"python.defaultInterpreterPath": "/mine"}')
     venv._vscode(tmp_path)
     assert "/mine" in (tmp_path / ".vscode" / "settings.json").read_text()
+
+
+class _FakeDist:
+    def __init__(self, direct_url):
+        self.metadata = {"Name": "supermodel-ml"}
+        self.version = "0.1.0"
+        self._direct = direct_url
+
+    def read_text(self, name):
+        return self._direct if name == "direct_url.json" else None
+
+
+@pytest.mark.parametrize("direct_url, expected", [
+    (None, "supermodel-ml==0.1.0"),
+    ('{"url": "https://github.com/x/supermodel.git", "vcs_info": {"vcs": "git", "commit_id": "abc123"}}',
+     "supermodel-ml @ git+https://github.com/x/supermodel.git@abc123"),
+    ('{"url": "file:///tmp/supermodel_ml-0.1.0-py3-none-any.whl", "archive_info": {}}',
+     "supermodel-ml @ file:///tmp/supermodel_ml-0.1.0-py3-none-any.whl"),
+    ('{"url": "file:///src/supermodel", "dir_info": {"editable": true}}', "supermodel-ml==0.1.0"),
+])
+def test_project_venv_installs_the_same_supermodel(tmp_path, monkeypatch, direct_url, expected):
+    """Without a source checkout, the project venv gets the running distribution: PyPI, git or a local file."""
+    monkeypatch.setattr(venv.paths, "PACKAGE_DIR", tmp_path / "site-packages" / "supermodel")
+    monkeypatch.setattr(venv, "_distribution", lambda metadata: _FakeDist(direct_url))
+    assert venv._source_spec() == [expected]
+
+
+def test_source_checkout_installs_editable(tmp_path, monkeypatch):
+    (tmp_path / "pyproject.toml").write_text("")
+    monkeypatch.setattr(venv.paths, "PACKAGE_DIR", tmp_path / "supermodel")
+    assert venv._source_spec() == ["-e", str(tmp_path)]

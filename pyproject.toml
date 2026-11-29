@@ -3,10 +3,17 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "supermodel"
+name = "supermodel-ml"
 version = "0.1.0"
 description = "An agent-driven ML workspace: gives any coding agent the tooling and structure to run trustworthy ML experiments."
+readme = "README.md"
 requires-python = ">=3.10"
+keywords = ["machine-learning", "experiments", "agents", "claude-code", "reproducibility", "evaluation"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
   "numpy>=1.26",
   "pandas>=2.1",
@@ -25,6 +32,11 @@ dependencies = [
   "pytest-timeout>=2.2",
 ]
 
+[project.urls]
+Homepage = "https://github.com/jeffmli/supermodel"
+Repository = "https://github.com/jeffmli/supermodel"
+Issues = "https://github.com/jeffmli/supermodel/issues"
+
 [project.scripts]
 supermodel = "supermodel.cli:main"
 
@@ -36,6 +48,9 @@ include = ["supermodel*"]
 
 [tool.setuptools.package-data]
 "*" = ["*", "**/*", ".claude/**/*"]
+
+[tool.setuptools.exclude-package-data]
+"*" = ["__pycache__/*", "**/__pycache__/*", "*.pyc", "**/*.pyc", ".DS_Store", "**/.DS_Store"]
 
 [tool.pytest.ini_options]
 testpaths = ["supermodel/tests"]
