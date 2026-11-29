@@ -188,8 +188,9 @@ def configure(root: Path, kind: str, *, brief: str | None = None, answers: dict 
     from supermodel import kinds
     root = Path(root).resolve()
     if (root / "eval" / "manifest.json").exists():
+        cmd = "supermodel unfreeze" if paths.standard(root) else "sudo supermodel unfreeze"
         raise ConfigureRefused("eval/ is frozen; `configure` runs only before freeze. "
-                               "Run `sudo supermodel unfreeze --reason ...` first.")
+                               f"Run `{cmd} --reason ...` first.")
     k = kinds.get(kind)
     k.check_options(root, opts)
     current = C.kind_name(C.parse(C.read_text(root)))
@@ -270,6 +271,12 @@ INSTALL_STEPS = """Next steps for the modeler (in your own terminal):
   1. Finish anything marked SUPERMODEL_TODO under eval/ (if any); `supermodel check` lists what is left.
   2. Run `supermodel freeze`. It shows each value marked '# suggested:' for you to accept or edit,
      freezes, then asks for sudo once to install the guards (if needed) and pin.
+"""
+
+INSTALL_STEPS_STANDARD = """Next steps for the modeler:
+  1. Finish anything marked SUPERMODEL_TODO under eval/ (if any); `supermodel check` lists what is left.
+  2. Confirm or change each value marked '# suggested:', then say "freeze" (or run `supermodel freeze`).
+     It freezes and pins; no sudo or passphrase.
 """
 
 

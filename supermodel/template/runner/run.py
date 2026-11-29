@@ -90,8 +90,10 @@ def verify_integrity():
     from supermodel import integrity
     problems = integrity.verify(ROOT)
     if problems:
+        from supermodel import paths
+        cmd = "supermodel pin" if paths.standard(ROOT) else "sudo supermodel pin"
         raise Refused("pin/manifest verification failed; ask the modeler to re-pin "
-                      "(sudo supermodel pin --reason ...):\n  " + "\n  ".join(problems))
+                      f"({cmd} --reason ...):\n  " + "\n  ".join(problems))
 
 
 def commit_inputs(exp_dir: Path, hypothesis: str) -> str:

@@ -52,7 +52,8 @@ def _print_configured(out: dict, root: Path) -> None:
     for sec, (val, reason) in (out.get("suggestions") or {}).items():
         print(f"  suggested {sec}: {json.dumps(val)}\n    why: {reason}")
     _render_overview(root)
-    print(scaffold.INSTALL_STEPS.format(root=root.resolve()))
+    steps = scaffold.INSTALL_STEPS_STANDARD if paths.standard(root) else scaffold.INSTALL_STEPS
+    print(steps.format(root=root.resolve()))
 
 
 def _install_user_commands() -> None:
