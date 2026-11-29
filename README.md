@@ -1,53 +1,109 @@
 # Supermodel
 
-**Run ML experiments by talking to Claude Code, and get results you can trust without checking every step.**
+**An agent-driven ML workspace. Run ML experiments with a coding agent, trust that the results are valid, and keep the project clean enough to understand months later.**
 
-Supermodel is a project scaffold, a CLI and a Claude Code skill. You describe what you want in plain language ("predict which users churn", "try LightGBM with target encoding", "what's our best model?"). Claude puts each piece in the right folder and runs the right command. The evaluation is frozen and hashed. Preprocessing only ever sees training rows. A runner writes every score, and the agent never types one.
+Coding agents (Claude Code, Codex, or any harness that reads `AGENTS.md`) can already write model code. What they don't do on their own is keep an ML project in order. Supermodel gives the agent a structured workspace, a CLI and a set of rules, so you get two things at once:
 
-It supports two kinds of project:
+1. **Results you can trust.** The evaluation is frozen and hashed, preprocessing only ever sees training rows, the test set is sealed, and a runner writes every score. The agent never types one.
+2. **A workspace that stays clean.** Every kind of file has one home, every experiment is recorded with its hypothesis, config, score and exact code, and any past result can be traced and rerun.
+
+You describe what you want in plain language ("predict which users churn", "try LightGBM with target encoding", "what did we try last week?"). The agent puts each piece in the right folder and runs the right command.
+
+Two kinds of project are supported:
 
 - **supervised**: classification, regression, ranking and forecasting on tabular data.
 - **custom**: any method (allocation, optimization, simulation) scored by an evaluator you write.
 
-See [`docs/spec.md`](docs/spec.md) for the design and [`SKILL.md`](SKILL.md) for how Claude uses it.
+See [`docs/spec.md`](docs/spec.md) for the design.
 
 ---
 
 ## The problem
 
-Coding agents are good at writing model code. Left alone, they also make it easy to produce numbers you can't trust:
+Point a coding agent at a dataset and ask it to "try a few models", and you get results quickly. A few days later the project looks like this:
+
+```
+train.py  train_v2.py  train_lgbm_final.py  train_lgbm_final_FIXED.py
+features.py  features_new.py  eval.py  quick_check.py  test_split.py
+notebook1.ipynb  Untitled3.ipynb  results.csv  results_old.csv  model.pkl
+```
+
+### The workspace turns into a mess
+
+- **File sprawl.** The agent writes a new script for every idea. Throwaway checks, half-finished variants and the code that matters sit side by side.
+- **You lose track of what you tested.** There's no record of which experiments ran, what each one was trying to show, or how it scored.
+- **Old code gets overwritten.** The agent is free to edit any file, including the code behind last week's best result. Once it changes, that result can't be reproduced.
+- **You can't go back.** When someone asks how the current model was built, or why an idea was dropped, the answer is spread across chat logs and stale files.
+
+### The results can't be trusted
 
 - **Leakage nobody notices.** A scaler is fit on the full dataset, early stopping watches the validation fold, or a feature quietly encodes the target. The score looks great and means nothing.
 - **A moving yardstick.** The split, metric or holdout gets changed between runs, sometimes "to fix a bug". Then E007 and E012 can't be compared.
 - **Numbers typed, not measured.** The agent summarizes a result from memory or a truncated log, and the summary drifts from what actually ran.
 - **Holdout erosion.** Every peek at the test set turns it into one more validation set.
-- **Lost context.** Each new session re-explores the repo, forgets what was tried, and repeats dead ends.
-- **Code you can't reproduce.** Preprocessing lives in a notebook, the estimator in a script, and nobody knows which combination produced the champion.
 
-You end up re-checking the agent's work line by line, which defeats the point of using one.
+You end up re-checking the agent's work line by line and cleaning up after it, which defeats the point of using one.
 
 ## How Supermodel fixes it
+
+### A clean, organized workspace
+
+The same project in Supermodel:
+
+```
+supermodel.yaml      task, split, holdout, metric: the evaluation contract
+data/                raw data or a pointer to it
+eda/                 marimo notebooks, each rendered to HTML
+modeling/            registered, tested steps, estimators and model classes
+experiments/         ledger.tsv + one E### folder per experiment (config only)
+eval/                frozen splits, metric and scorer, hashed and pinned
+champion/            the one model eligible for promotion
+memory/              brief, state, decisions, session log
+docs/                plans and notes
+utils/               throwaway scripts
+```
+
+| Friction | What Supermodel does |
+|---|---|
+| File sprawl | Every folder has one job and its own `CLAUDE.md` contract. New preprocessing, features and models go into registered, tested components in `modeling/`. Experiments are config only, with no Python. Throwaway scripts go in `utils/`, analysis in `eda/`. |
+| Losing track of experiments | `supermodel new-experiment` records the hypothesis and expected effect before anything runs. The runner appends every run to `experiments/ledger.tsv` with its score, noise band and status. `supermodel status` shows the best run, the champion and what's next. |
+| Old code overwritten | Every run commits its inputs to git and records the commit, so later edits never erase how a result was made. `supermodel review E###` links the exact code a run used. Evaluation code, the ledger, results and the champion can't be edited by the agent (enforced by guard hooks in Claude Code). |
+| No way to go back | Each experiment folder keeps its config, hypothesis, notes, log, results and a `protocol.yaml` snapshot of the data and evaluation. Crowns, promotions and design changes are logged with reasons in `memory/decisions.md`. Any run can be rerun from its commit. |
+| Lost context between sessions | `memory/state.md`, the brief, the decision log and the ledger are read at session start. `supermodel wrap-up` (`/wrap-up` in Claude Code) updates them and commits. |
+
+### Valid results
 
 | Friction | What Supermodel does |
 |---|---|
 | Leakage in preprocessing and early stopping | Model classes bundle steps and estimator into one `fit`/`predict`. The runner passes only training rows to `fit`, including the early-stopping eval set. Every fold set goes through the same leakage checks. |
-| Split, metric or holdout changing under you | `supermodel freeze` builds the splits and hashes `eval/` into a manifest. Every run verifies the pin. After freeze, a change to a pinned section is blocked until you approve an unfreeze, which bumps `eval_version`. |
-| Agent-reported scores | Only the runner writes `experiments/ledger.tsv` and `results.json`. Guard hooks stop the agent from editing them, `eval/` or `champion/`. |
+| Split, metric or holdout changing under you | `supermodel freeze` builds the splits and hashes `eval/` into a manifest. Every run verifies the pin. After freeze, changing a pinned section blocks runs until the evaluation is unfrozen, which bumps `eval_version`. |
+| Agent-reported scores | Only the runner writes `experiments/ledger.tsv` and `results.json`. |
 | Holdout peeking | The holdout is encrypted at freeze. Only `supermodel promote` decrypts it, scores the crowned champion and records the read. |
 | "Is +0.002 real?" | Each result is compared against `metric_sd`. A gain inside the noise band is reported as inconclusive, not as an improvement. |
-| Lost context between sessions | `memory/state.md`, the brief, the decision log and the ledger are loaded at session start. `/wrap-up` updates them and commits. |
-| Irreproducible results | Every run commits the tree, records its config and links the exact code. The champion is one saved model class you can reload with `supermodel predict`. |
-| Setup questionnaires | No interview. Give a sentence, a doc or a data path. Claude infers the configuration, marks each guess `# suggested:`, and freeze refuses until you've accepted each one. |
+| Setup questionnaires | No interview. Give a sentence, a doc or a data path. The agent infers the configuration, marks each guess `# suggested:`, and freeze refuses until you've accepted each one. |
 
-## Benefits
+## Why it's useful for ML practitioners
 
-- **Talk, don't wire.** Claude routes each request to the right folder and command. You don't need to learn the layout first.
-- **Trustworthy by construction.** The rules that protect results are enforced by hooks and the runner, not just written in a prompt.
-- **You own the evaluation design.** Claude suggests the split, holdout and metric. Nothing freezes until you confirm them.
-- **Honest comparisons.** Every experiment is scored on the same frozen folds, with train scores next to validation scores and a noise band.
-- **One champion, ready to use.** Crown a result, check it once on the holdout, then score new data from the command line.
-- **Plain files, in git.** The ledger, decisions, plans and notes are Markdown and TSV that both people and agents can read.
-- **Works beyond tabular ML.** The `custom` kind brings the same guarantees to any method you can score.
+**You can run experiments fast without losing rigor.** Ask for an idea in a sentence and the agent implements it, registers it, runs it on the frozen evaluation and reports whether the gain is real.
+
+**You keep the judgment calls; the agent does the legwork.** You decide the split, the holdout, the metric and which model gets crowned. The agent writes features, model classes, notebooks and reports, and runs the experiments.
+
+**You can always answer "what did we try, and how?"** Every experiment has a hypothesis, a config, a score and a link to its exact code. The ledger is the full history, and nothing in it was typed by the agent.
+
+**You get the scaffolding you'd otherwise build yourself.** Most teams eventually write their own CV harness, leakage checks, experiment log, holdout discipline and model packaging. Supermodel ships them as one tested workspace:
+
+| You'd normally build | Supermodel gives you |
+|---|---|
+| A cross-validation harness | Frozen, hashed folds: window, rows, period, cutoffs, group, random, column or custom, with gaps, stratification and repeats; `supermodel splits` previews them |
+| Leakage checks | The same checks on every fold set, preprocessing fit on training rows only, rolling-origin forecasts that only see past actuals |
+| An experiment tracker | A ledger written by the runner, one folder per experiment with its hypothesis, config, scores, train-vs-validation gap and a link to the exact code |
+| A test-set policy | An encrypted holdout, read only by `promote`, and every read recorded |
+| Model packaging | One model class per experiment (steps plus estimator) that saves, reloads and scores new data with `supermodel predict` |
+| Analysis hygiene | EDA as marimo notebooks rendered to HTML, saved reviews with versioned score snapshots, plans and notes in `docs/` |
+
+**You can pick up where you left off.** State, decisions and the ledger live in plain files in git. A new session, a teammate or a different agent starts from the same picture instead of re-exploring the repo.
+
+**It isn't tied to one agent.** The workspace, CLI and runner work with any harness. See [Agent harnesses](#agent-harnesses).
 
 ---
 
@@ -65,7 +121,14 @@ uv tool install git+https://github.com/jeffmli/supermodel.git --with-executables
 
 This puts `supermodel` and `marimo` on your PATH. The first `supermodel init` also installs the `/init-project` command into Claude Code (`~/.claude/commands/`) if it's missing.
 
-**Codex and other agents.** Any agent that reads `AGENTS.md` can drive a project. The generated `AGENTS.md` explains how to load session context and follow the setup workflow through the CLI. The managed hooks and tool permissions described below are specific to Claude Code.
+## Agent harnesses
+
+Everything that protects results lives in the workspace and the CLI, so any agent that can run shell commands can drive a project:
+
+- **Any harness.** The frozen evaluation, pin checks, encrypted holdout, runner-written ledger, keep rule and noise band are all enforced by `supermodel` itself. Each project has an `AGENTS.md` (startup, setup workflow, model-development checklist) and a `CLAUDE.md` in every folder describing that folder's contract.
+- **Claude Code** adds guard hooks that block edits to `eval/`, `champion/` and the ledger, permission prompts for freeze, crown, promote and unfreeze, session-start context injection, and slash commands (`/init-project`, `/setup`, `/eda`, `/new-experiment`, `/status`, `/wrap-up`). [`SKILL.md`](SKILL.md) describes how Claude uses the workspace.
+
+The examples below use Claude Code. With another harness, start the agent in the project folder and describe what you want to build.
 
 ---
 
