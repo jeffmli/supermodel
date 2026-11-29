@@ -247,8 +247,34 @@ def cmd_eda(a):
 def cmd_run(a):
     """Run one experiment with this interpreter (the one that has supermodel installed)."""
     import subprocess
+    _print_review(root, str(nb))
     root = _root(a)
-    return subprocess.call([sys.executable, str(root / "runner" / "run.py"), a.experiment], cwd=root)
+    rc = subprocess.call([sys.executable, str(root / "runner" / "run.py"), a.experiment], cwd=root)
+    if rc != 3:  # a refused run wrote nothing worth reviewing
+        _print_review(root, a.experiment)
+    return rc
+
+
+def _print_review(root: Path, target: str) -> bool:
+    """Print the linked file tree for E### or a notebook; never fail the command over it."""
+    from supermodel import experiments, review
+    try:
+        if target.endswith(".py"):
+            nb = Path(target) if Path(target).is_absolute() else Path.cwd() / target
+            print("\n" + review.for_notebook(root, nb, nb.with_suffix(".html")), end="")
+            return True
+        exp_dir = experiments.find(root, target)
+        res = exp_dir / "results.json"
+        commit = json.loads(res.read_text()).get("commit") if res.exists() else None
+        print("\n" + review.for_experiment(root, exp_dir, commit=commit), end="")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"(could not list the files for {target}: {exc})", file=sys.stderr)
+        return False
+
+
+def cmd_review(a):
+    return 0 if _print_review(_root(a), a.target) else 2
 
 
 def cmd_status(a):
@@ -491,6 +517,10 @@ def build_parser():
     p = sub.add_parser("predict", help="score new rows with the saved supervised champion")
     inputs = p.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--data", type=Path, help="input CSV or Parquet file")
+    p = sub.add_parser("review", help="print where an experiment's or notebook's code lives, as linked files")
+    p.add_argument("target", help="E### or eda/<file>.py")
+    p.set_defaults(fn=cmd_review)
+
     inputs.add_argument("--stdin", action="store_true", help="read and write Parquet via stdin/stdout")
     p.add_argument("--out", type=Path, help="write predictions as CSV or Parquet (default: stdout)")
     p.add_argument("--model", type=Path, help="saved model directory (default: the project's champion/model)")

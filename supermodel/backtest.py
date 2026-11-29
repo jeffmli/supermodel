@@ -103,3 +103,9 @@ def run(root, args):
     (links / f"{run_id}.md").write_text(
         f"[Backtest report](../../backtests/{run_id}/report.md) · "
         f"[Methodology and dataset](../../backtests/{run_id}/methodology.json)\n")
+    from supermodel import review
+    bundle_rel = (archive / run_id).relative_to(root).as_posix()
+    print("\n" + review.for_experiment(root, experiment, extra=[
+        (f"{bundle_rel}/report.md", None, "backtest report"),
+        (f"{bundle_rel}/methodology.json", None, "evaluation method and dataset"),
+        (f"{bundle_rel}/results.json", None, "scores and fold selection")]), end="")
