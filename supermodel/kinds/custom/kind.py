@@ -309,13 +309,12 @@ def freeze(root: Path, cfg: dict) -> int:
     has_holdout = holdout_dir.is_dir() or sealed.exists()
     n_dev = _count_cases(root / DEV_DIR)
     n_hold = _count_cases(holdout_dir) if holdout_dir.is_dir() else (None if sealed.exists() else 0)
-    ans = input("Review the summary above. Type 'freeze' to freeze the evaluation design: ").strip()
-    if ans != "freeze":
-        print("Not frozen.")
+    from supermodel.modeler import confirm_freeze
+    if not confirm_freeze(root):
         return 1
     if holdout_dir.is_dir():
-        from supermodel.modeler import _ask_passphrase, _encrypt
-        passphrase = _ask_passphrase(confirm=True)
+        from supermodel.modeler import _encrypt, holdout_secret
+        passphrase = holdout_secret(root, create=True)
         # Encrypted straight from memory; only then is the plaintext removed.
         sealed.write_bytes(_encrypt(_tar_gz(holdout_dir), passphrase))
         shutil.rmtree(holdout_dir)

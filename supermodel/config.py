@@ -21,7 +21,7 @@ PINNED_SECTIONS = ("task", "split", "holdout", "metric", "keep_rule", "promote")
 # Pinned for every kind; each kind adds its own `pinned_sections`.
 CORE_PINNED_SECTIONS = ("kind", "keep_rule", "promote")
 TOP_LEVEL = ("project", "kind", "evaluation", "task", "data", "split", "holdout", "metric", "keep_rule", "promote", "run",
-             "dependencies", "notes")
+             "dependencies", "notes", "trust")
 SUGGESTED_MARKER = "# suggested:"
 
 # Required split fields per policy (the spec's table). No defaults are ever filled in.
@@ -141,6 +141,8 @@ def validate(cfg: dict, *, complete: bool) -> dict:
         bad = deps.problems_in(cfg["dependencies"])
         _check(bad is None, "dependencies", bad or "")
 
+    if "trust" in cfg:
+        _check(cfg["trust"] in ("standard", "strict"), "trust", "must be 'standard' or 'strict'")
     kname = cfg.get("kind", "supervised")
     if kname == "unset":
         for sec in ("task", "split", "holdout", "metric", "evaluation"):
@@ -214,7 +216,7 @@ def canonical(obj: Any) -> str:
 def section_hashes(cfg: dict) -> dict[str, str]:
     """sha256 of each pinned section's parsed, canonicalized form (comments and the
     data/run sections never affect these)."""
-    secs = list(PINNED_SECTIONS) + [s for s in ("kind", "evaluation") if s in cfg]
+    secs = list(PINNED_SECTIONS) + [s for s in ("kind", "evaluation", "trust") if s in cfg]
     return {s: hashlib.sha256(canonical(cfg.get(s)).encode()).hexdigest() for s in secs}
 
 

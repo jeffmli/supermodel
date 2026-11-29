@@ -64,7 +64,8 @@ def log_decision(root: Path, title: str, body: str = "") -> None:
 
 
 def require_terminal(command: str) -> None:
-    """Modeler-run commands need a real terminal. Claude's Bash tool is not one."""
+    """Strict projects: modeler-run commands need a real terminal (Claude's Bash tool is not one).
+    Standard projects skip this call: the modeler approves the agent's call in Claude Code instead."""
     if not sys.stdin.isatty():
         print(f"supermodel {command} must be run by the modeler in their own terminal "
               "(stdin is not a terminal).", file=sys.stderr)

@@ -78,7 +78,8 @@ def cmd_init(a):
         root = root / a.name
         root.mkdir(parents=True, exist_ok=True)
     try:
-        out = scaffold.init_project(root, kind=a.kind, brief=brief, answers=answers, project_id=a.project_id, **opts)
+        out = scaffold.init_project(root, kind=a.kind, brief=brief, answers=answers, project_id=a.project_id,
+                                    trust=a.trust, **opts)
     except (scaffold.AlreadyInitialized, scaffold.ConfigureRefused, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -86,12 +87,17 @@ def cmd_init(a):
     if not a.no_venv and not paths.test_mode():
         from supermodel import venv
         venv.ensure(root)  # a failure here never fails init; `supermodel env` retries
+    if a.trust == "standard":
+        from supermodel import install
+        install.install_project_hooks(root)
+        scaffold._git_commit_all(root, "guards: project hooks (trust: standard)")
     if a.kind is None and not opts:
         if a.name:
             print(f"Created {root.resolve()}. Next: cd {shlex.quote(a.name)}")
         print(f"Created blank Supermodel project {out['project_id']} (kind not set).\n"
-              "Open your coding agent here and describe what you want to build. See AGENTS.md for startup.\n"
-              f"For Claude Code managed hooks: sudo supermodel install --project \"{root.resolve()}\"")
+              "Open your coding agent here and describe what you want to build. See AGENTS.md for startup."
+              + ("" if a.trust == "standard" else
+                 f"\nFor Claude Code managed hooks: sudo supermodel install --project \"{root.resolve()}\""))
         return 0
     print(f"Scaffolded Supermodel project {out['project_id']}" + (f" in {root.resolve()}" if a.name else "") + ".")
     _print_configured(out, root)
@@ -174,14 +180,14 @@ def cmd_verify(a):
 
 def cmd_freeze(a):
     from supermodel import modeler
-    return modeler.freeze(_root(a), accept_suggestions=a.accept_suggestions)
+    return modeler.freeze(_root(a), accept_suggestions=a.accept_suggestions, check=a.check)
 
 
 def cmd_pin(a):
     from supermodel import modeler
     root = _root(a)
     if a.install:
-        if not (paths.test_mode() or paths.is_root()):
+        if not (paths.test_mode() or paths.is_root() or paths.standard(root)):
             print("`supermodel pin --install` writes root-owned files; run it with sudo.", file=sys.stderr)
             return 2
         return modeler.install_and_pin(root, a.reason)
@@ -241,13 +247,13 @@ def cmd_eda(a):
         return 1
     print(f"Rendered {html} (open it in a browser)")
     print(f"Open the editable notebook:\n{edit_command}")
+    _print_review(root, str(nb))
     return 0
 
 
 def cmd_run(a):
     """Run one experiment with this interpreter (the one that has supermodel installed)."""
     import subprocess
-    _print_review(root, str(nb))
     root = _root(a)
     rc = subprocess.call([sys.executable, str(root / "runner" / "run.py"), a.experiment], cwd=root)
     if rc != 3:  # a refused run wrote nothing worth reviewing
@@ -444,6 +450,10 @@ def build_parser():
     p.add_argument("--kind", choices=kinds.NAMES)
     p.add_argument("--project-id")
     p.add_argument("--no-venv", action="store_true", help="don't create the project's .venv (`supermodel env` later)")
+    p.add_argument("--trust", choices=("standard", "strict"), default="standard",
+                   help="standard (default): no sudo or passphrase; the agent freezes, crowns and promotes after "
+                        "your approval in Claude Code. strict: root-owned pin and guards, modeler-only commands "
+                        "in your terminal, holdout passphrase")
     p.set_defaults(fn=cmd_init)
 
     p = sub.add_parser("configure", help="set the project's kind and config (run by /setup; repeatable until freeze)")
@@ -464,6 +474,7 @@ def build_parser():
                                       "writes nothing)")
     f.add_argument("--accept-suggestions", action="store_true",
                    help="accept every `# suggested:` value (the modeler confirmed them)")
+    f.add_argument("--check", action="store_true", help="run every freeze check and stop; nothing is written")
     f.set_defaults(fn=cmd_freeze)
 
     p = sub.add_parser("pin", help="[modeler, sudo] write the root-owned pin file")
@@ -506,6 +517,10 @@ def build_parser():
     p.add_argument("experiment")
     p.set_defaults(fn=cmd_run)
 
+    p = sub.add_parser("review", help="print where an experiment's or notebook's code lives, as linked files")
+    p.add_argument("target", help="E### or eda/<file>.py")
+    p.set_defaults(fn=cmd_review)
+
     p = sub.add_parser("backtest", help="run a development backtest with the latest successful methodology")
     p.add_argument("experiment", nargs="?", help="default: latest experiment or project baseline")
     p.add_argument("--set", help="YAML/JSON mapping of changes to the latest or selected methodology")
@@ -517,10 +532,6 @@ def build_parser():
     p = sub.add_parser("predict", help="score new rows with the saved supervised champion")
     inputs = p.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--data", type=Path, help="input CSV or Parquet file")
-    p = sub.add_parser("review", help="print where an experiment's or notebook's code lives, as linked files")
-    p.add_argument("target", help="E### or eda/<file>.py")
-    p.set_defaults(fn=cmd_review)
-
     inputs.add_argument("--stdin", action="store_true", help="read and write Parquet via stdin/stdout")
     p.add_argument("--out", type=Path, help="write predictions as CSV or Parquet (default: stdout)")
     p.add_argument("--model", type=Path, help="saved model directory (default: the project's champion/model)")

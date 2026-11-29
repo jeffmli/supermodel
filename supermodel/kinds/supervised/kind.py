@@ -286,15 +286,13 @@ def freeze_check(root: Path, cfg: dict) -> int:
 
 
 def freeze(root: Path, cfg: dict) -> int:
-    from supermodel.modeler import _ask_passphrase
+    from supermodel.modeler import confirm_freeze, holdout_secret
     res = _build_checked(root, cfg)
     if res is None:
         return 2
-    ans = input("Review the summary above. Type 'freeze' to freeze the evaluation design: ").strip()
-    if ans != "freeze":
-        print("Not frozen.")
+    if not confirm_freeze(root):
         return 1
-    passphrase = _ask_passphrase(confirm=True)
+    passphrase = holdout_secret(root, create=True)
     write_frozen(root, cfg, res, passphrase)
     return 0
 

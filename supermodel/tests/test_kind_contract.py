@@ -52,7 +52,7 @@ def test_blank_project_contents(tmp_path, anchor_env):
     root = _blank(tmp_path)
     import yaml
     cfg = yaml.safe_load((root / "supermodel.yaml").read_text())
-    assert cfg == {"project": {"id": "blank"}, "kind": "unset", "keep_rule": {"k": 1.0, "min_sd": 0.0001},
+    assert cfg == {"project": {"id": "blank"}, "kind": "unset", "trust": "strict", "keep_rule": {"k": 1.0, "min_sd": 0.0001},
                    "run": {"timeout_s": 3600}}
     assert "Kind: not set" in (root / "memory" / "state.md").read_text()
     assert (root / "memory" / "decisions.md").exists() and (root / "experiments" / "ledger.tsv").exists()

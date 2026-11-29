@@ -52,6 +52,48 @@ def _ask_passphrase(confirm: bool) -> str:
     return pw
 
 
+def key_path(root: Path) -> Path:
+    from supermodel import integrity
+    return paths.keys_dir() / f"{integrity.project_id(root)}.key"
+
+
+def holdout_secret(root: Path, *, create: bool) -> str:
+    """Standard projects: a random key kept in ~/.supermodel/keys (the guards keep the agent out of it),
+    created at freeze. Strict projects: the modeler's passphrase, typed in their terminal."""
+    if not paths.standard(root):
+        return _ask_passphrase(confirm=create)
+    import secrets
+    kp = key_path(root)
+    if create:
+        kp.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            kp.parent.chmod(0o700)
+        except OSError:
+            pass
+        if kp.exists():
+            kp.chmod(0o600)
+        kp.write_text(secrets.token_urlsafe(32))
+        try:
+            kp.chmod(0o400)
+        except OSError:
+            pass
+    if not kp.exists():
+        raise SystemExit(f"the holdout key {kp} is missing; without it the holdout can't be read")
+    return kp.read_text().strip()
+
+
+def confirm_freeze(root: Path) -> bool:
+    """The last confirmation before freezing: typed in a terminal, or (standard projects, agent's call)
+    the modeler's approval in Claude Code's permission prompt, which already happened."""
+    if sys.stdin.isatty():
+        ans = input("Review the summary above. Type 'freeze' to freeze the evaluation design: ").strip()
+        if ans != "freeze":
+            print("Not frozen.")
+            return False
+        return True
+    return paths.standard(root)
+
+
 def _encrypt(data: bytes, passphrase: str) -> bytes:
     from pyrage import passphrase as pp
     return pp.encrypt(data, passphrase)
@@ -193,29 +235,39 @@ def freeze_check(root: Path, accept_suggestions: bool) -> int:
     return 0
 
 
-def freeze(root: Path, accept_suggestions: bool = False) -> int:
-    """In a terminal: confirm suggestions, freeze, install-if-needed and pin. Without one (the
-    agent's Bash tool): run every check freeze runs and stop before the secrets, so the
-    modeler's own run only asks for 'freeze', the holdout passphrase and sudo."""
+def freeze(root: Path, accept_suggestions: bool = False, check: bool = False) -> int:
+    """Freeze the evaluation design and pin it.
+
+    standard trust: one command, anywhere (the agent runs it after the modeler approves the permission
+      prompt): accept suggestions (--accept-suggestions), freeze, pin. No sudo, no passphrase.
+    strict trust: in a terminal it confirms suggestions, freezes and pins with one sudo prompt; without
+      one (the agent's Bash tool) it only runs the checks.
+    --check: run every check and stop, in either mode."""
     root = Path(root)
     try:  # a broken or incomplete config is reported first, terminal or not
         C.validate(C.parse(_strip_markers(C.read_text(root))), complete=True)
     except C.ConfigError as exc:
         print(f"freeze refused: {exc}", file=sys.stderr)
         return 2
-    if not sys.stdin.isatty():
+    interactive = sys.stdin.isatty()
+    if check or not (interactive or paths.standard(root)):
         return freeze_check(root, accept_suggestions)
     if (root / "eval" / "manifest.json").exists():
-        print("eval/ is already frozen. To change it, run `sudo supermodel unfreeze --reason ...` first.", file=sys.stderr)
+        print("eval/ is already frozen. To change it, unfreeze first (`supermodel unfreeze --reason ...`).",
+              file=sys.stderr)
         return 2
     try:
         if accept_suggestions:
-            accept_all_suggestions(root, "Accepted at freeze (--accept-suggestions)")
-        if not confirm_suggestions(root):
+            accept_all_suggestions(root, "Accepted at freeze (--accept-suggestions)" if interactive else
+                                   "Confirmed by the modeler in chat; the agent ran `supermodel freeze "
+                                   "--accept-suggestions`")
+        if interactive and not confirm_suggestions(root):
             return 1
         cfg = C.validate_for_freeze(root)
     except C.ConfigError as exc:
-        print(f"freeze refused: {exc}", file=sys.stderr)
+        hint = "" if interactive else ("\nConfirm these values with the modeler in chat, then run "
+                                       "`supermodel freeze --accept-suggestions`.")
+        print(f"freeze refused: {exc}{hint}", file=sys.stderr)
         return 2
     if not _refresh(root):
         return 2
@@ -226,13 +278,19 @@ def freeze(root: Path, accept_suggestions: bool = False) -> int:
     reason = "initial freeze" if str(version) == "1" else f"freeze eval v{version}"
     rc = install_and_pin(root, reason)
     if rc != 0:
-        print("Frozen, but not pinned: runs stay blocked until you pin. In this terminal:\n"
-              f"  sudo supermodel pin --install --reason \"{reason}\"", file=sys.stderr)
+        cmd = "supermodel pin" if paths.standard(root) else "sudo supermodel pin --install"
+        print(f"Frozen, but not pinned: runs stay blocked until you pin:\n  {cmd} --reason \"{reason}\"",
+              file=sys.stderr)
+    elif paths.standard(root):
+        print(f"Frozen and pinned (eval v{version}). The holdout key is in {key_path(root)}; keep it, "
+              "promote needs it.")
     return rc
 
 
 # ====================================================================== pin
-def _require_root(command: str):
+def _require_root(command: str, root: Path | None = None):
+    if root is not None and paths.standard(root):
+        return
     if not (paths.test_mode() or paths.is_root()):
         print(f"`supermodel {command}` writes root-owned files; run it with sudo.", file=sys.stderr)
         raise SystemExit(2)
@@ -255,7 +313,7 @@ def _make_writable(path: Path):
 
 def pin(root: Path, reason: str, *, log: bool = True) -> int:
     root = Path(root)
-    _require_root("pin")
+    _require_root("pin", root)
     if not (root / "eval" / "manifest.json").exists():
         print("Nothing to pin: run `supermodel freeze` first.", file=sys.stderr)
         return 2
@@ -293,7 +351,11 @@ def repin_command(root: Path, reason: str) -> list[str]:
 
 def install_and_pin(root: Path, reason: str) -> int:
     """The single root step after freeze: install the guards if they aren't installed for this
-    project, then pin. One sudo prompt outside test mode."""
+    project, then pin. One sudo prompt outside test mode (none in standard projects)."""
+    if paths.standard(root):
+        from supermodel import install
+        install.install_project_hooks(root)
+        return pin(root, reason)
     if paths.test_mode() or paths.is_root():
         from supermodel import install
         if not install.is_installed(root):
@@ -306,8 +368,8 @@ def install_and_pin(root: Path, reason: str) -> int:
 
 
 def repin(root: Path, reason: str) -> int:
-    """Re-pin after crown/promote. Escalates with sudo outside test mode."""
-    if paths.test_mode() or paths.is_root():
+    """Re-pin after crown/promote. Escalates with sudo outside test mode (never in standard projects)."""
+    if paths.standard(root) or paths.test_mode() or paths.is_root():
         return pin(root, reason)
     print("Re-pinning requires sudo:")
     return subprocess.call(repin_command(root, reason), cwd="/")
@@ -368,7 +430,8 @@ def _missing_deps(cfg: dict, command: str) -> bool:
 
 def crown(root: Path, exp_id: str, reason: str) -> int:
     root = Path(root)
-    require_terminal("crown")
+    if not paths.standard(root):  # standard: the modeler approved the agent's call in Claude Code
+        require_terminal("crown")
     problems = integrity.verify(root)
     if problems:
         print("crown refused: pin/manifest mismatch:\n  " + "\n  ".join(problems), file=sys.stderr)
@@ -462,7 +525,8 @@ def promote(root: Path, args: list[str]) -> int:
         print("promote takes no experiment ID: it only ever scores the current champion. "
               "To promote a different model, the modeler crowns it first.", file=sys.stderr)
         return 2
-    require_terminal("promote")
+    if not paths.standard(root):  # standard: the modeler approved the agent's call in Claude Code
+        require_terminal("promote")
     champ_path = root / "champion" / "champion.json"
     if not champ_path.exists():
         print("promote refused: there is no champion. Crown one with `supermodel crown E### --reason ...`.", file=sys.stderr)
@@ -489,7 +553,7 @@ def promote(root: Path, args: list[str]) -> int:
     except PromoteUnavailable as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    passphrase = _ask_passphrase(confirm=False)
+    passphrase = holdout_secret(root, create=False)
     try:
         result = kind.promote_score(root, champ, manifest, passphrase)
     except PromoteUnavailable as exc:
@@ -544,8 +608,9 @@ def promote(root: Path, args: list[str]) -> int:
 # ====================================================================== unfreeze
 def unfreeze(root: Path, reason: str) -> int:
     root = Path(root)
-    require_terminal("unfreeze")
-    _require_root("unfreeze")
+    if not paths.standard(root):  # standard: the modeler approved the agent's call in Claude Code
+        require_terminal("unfreeze")
+    _require_root("unfreeze", root)
     mp = root / "eval" / "manifest.json"
     if not mp.exists():
         print("eval/ is not frozen.", file=sys.stderr)

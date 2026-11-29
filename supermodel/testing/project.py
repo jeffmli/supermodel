@@ -68,6 +68,7 @@ def base_env(anchor: Path) -> dict:
     env.update({
         "SUPERMODEL_TEST_MODE": "1",
         "SUPERMODEL_PIN_ROOT": str(anchor / "pins"),
+        "SUPERMODEL_USER_ROOT": str(anchor / "user"),
         "SUPERMODEL_HOOKS_DIR": str(anchor / "hooks"),
         "SUPERMODEL_MANAGED_SETTINGS": str(anchor / "managed-settings.json"),
         "CLAUDE_CONFIG_DIR": str(anchor / "claude-config"),  # never touch the real ~/.claude
@@ -100,7 +101,8 @@ class Project:
         D.frame(dataset).to_parquet(root / "data" / f"{dataset}.parquet", index=False)
         spec = SPECS[dataset]["init"]
         args = [sys.executable, "-m", "supermodel.cli", "--root", str(root), "init", "--data", f"data/{dataset}.parquet",
-                "--task", spec["task_type"], "--target", spec["target"], "--project-id", f"test-{dataset}"]
+                "--task", spec["task_type"], "--target", spec["target"], "--project-id", f"test-{dataset}",
+                "--trust", "strict"]
         for k in ("entity_col", "time_col", "query_col", "series_col"):
             if spec.get(k):
                 args += [f"--{k.replace('_', '-')}", spec[k]]

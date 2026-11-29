@@ -27,7 +27,7 @@ Configure the project from it. Do not interview the modeler. Infer, configure, t
    - the kind and why;
    - each guess with its reason, marked as suggested;
    - the open questions (also in memory/brief.md);
-   - the modeler's next steps: finish any `SUPERMODEL_TODO` and confirm or change the suggestions in chat; you then run `supermodel freeze --accept-suggestions` (checks only, writes nothing) and fix what it reports; finally they run `supermodel freeze` in their own terminal. Freeze shows each `# suggested:` value for them to accept or edit, then installs the guards if needed and pins, with one sudo prompt. Leave the markers on your own guesses; remove one only when the modeler confirms that value in chat.
+   - the modeler's next steps: finish any `SUPERMODEL_TODO` and confirm or change the suggestions in chat. Then, with `trust: standard`, they just say "freeze" and you run `supermodel freeze --accept-suggestions` (they approve it in Claude Code); with `trust: strict`, you run `supermodel freeze --check`, fix what it reports, and they run `supermodel freeze` in their own terminal. Freeze shows each `# suggested:` value for them to accept or edit, then installs the guards if needed and pins, with one sudo prompt. Leave the markers on your own guesses; remove one only when the modeler confirms that value in chat.
 
 Ask a question only if no runnable configuration is possible (no idea what is being built, no data, no score). Then ask exactly one question and stop.
 

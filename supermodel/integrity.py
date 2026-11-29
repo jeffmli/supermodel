@@ -54,7 +54,7 @@ def project_id(root: Path) -> str:
 
 
 def pin_path(root: Path) -> Path:
-    return paths.pin_root() / project_id(root) / "pin.json"
+    return paths.pin_root(root) / project_id(root) / "pin.json"
 
 
 def eval_files(root: Path) -> list[Path]:

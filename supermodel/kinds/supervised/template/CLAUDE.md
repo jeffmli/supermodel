@@ -19,7 +19,7 @@ new structure -> modeling/model_classes/. experiments/ holds config and results 
 Never compute metrics yourself; runner/run.py scores with eval/evaluate.py.
 After any eval or split change, before the first experiment: print the runner's actual per-fold training ranges and row counts (`supermodel splits`, then the first run's fold lines), and check that expanding folds grow. `supermodel status` shows training rows per fold for the latest run.
 Never pass validation rows to fit, including for early stopping.
-Before the modeler freezes, run `supermodel freeze` yourself: without a terminal it runs every freeze check and writes nothing, so fix what it reports first. Add `--accept-suggestions` only after the modeler confirms the suggested values in chat. The final `supermodel freeze` (holdout passphrase, sudo), pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
+Freeze, crown, promote and unfreeze depend on `trust:` in supermodel.yaml. `trust: standard`: when the modeler says to ("freeze", "crown E014", "promote"), run it yourself (`supermodel freeze [--accept-suggestions]`, `supermodel crown E### --reason "..."`, `supermodel promote`, `supermodel unfreeze --reason "..."`); Claude Code asks them to approve each one, no sudo or passphrase. Add `--accept-suggestions` only after the modeler confirms the suggested values in chat. `trust: strict` (or no `trust:` key): run `supermodel freeze --check` yourself and fix what it reports; the final freeze, pin, crown, promote and unfreeze are the modeler's, in their own terminal; tell them the exact command. Either way `supermodel freeze --check` runs every check and writes nothing.
 A result within metric_sd is inconclusive, not an improvement. Say so plainly.
 End sessions with /wrap-up.
 
@@ -29,15 +29,15 @@ End sessions with /wrap-up.
 | "Set this up for the churn data", or opening Claude in a folder with no Supermodel project | `/init-project` for a blank project, then `/setup`: infers the configuration from the context, profiles the schema, writes the brief, suggests split/holdout/metric for the modeler to confirm |
 | "The target definition changed", "we learned the predictions are made weekly" | `/brief`: update memory/brief.md, log a decision, flag conflicts with the frozen eval |
 | "Look at X", "why is Y missing so often?" | `/eda <question>`: new notebook from the template, dev data only (schema-only before freeze) |
-| "Lock in the splits" | `supermodel freeze` (add `--accept-suggestions` if the modeler confirmed them in chat): checks only; fix what it reports, then tell the modeler to run `supermodel freeze` in their terminal (passphrase, then one sudo prompt to install and pin) |
+| "Lock in the splits", "freeze" | standard trust: `supermodel freeze` (`--accept-suggestions` if the modeler confirmed them), approved in Claude Code. strict: `supermodel freeze --check`, fix what it reports, then the modeler runs `supermodel freeze` in their terminal |
 | "Try target encoding instead of one-hot" | `/new-experiment` with the same model class and estimator, new steps list; add the step to modeling/steps/ (with a test) if missing |
 | "Try LightGBM instead" | `/new-experiment` with the same steps, new estimator |
 | "Build a two-stage model" | New family in modeling/model_classes/ (with a test), then an experiment that uses it |
 | "Run E014 again with seed 7" | `/new-experiment` with E014 as parent, changing only `seed` |
 | "Score this new file with the champion" | `supermodel predict --data <file> --out <file>` |
 | "How are we doing?", "what's best?" | `/status` (no new runs) |
-| "Make E014 the champion" | Summarize the case, then tell the modeler: `supermodel crown E014 --reason "..."` |
-| "Is this good enough to ship?" | Tell the modeler: `supermodel promote` (scores the current champion once on the holdout) |
+| "Make E014 the champion" | Summarize the case; standard trust: run `supermodel crown E014 --reason "..."` (approved in Claude Code); strict: tell the modeler the command |
+| "Is this good enough to ship?" | `supermodel promote` scores the current champion once on the holdout; standard trust: run it when the modeler says so; strict: tell them the command |
 | "Let's plan the next round", "write up how we'll do X" | A plan in docs/plans/<date>-<topic>.md; keep its status current as steps finish |
 | "Remember that…", "note for next time" | Add to the matching docs/notes/<topic>.md (or start one) |
 | "Let's stop here" | `/wrap-up` |

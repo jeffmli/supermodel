@@ -17,12 +17,52 @@ HOOK_SOURCE_DIR = PACKAGE_DIR / "hooks"
 USER_COMMANDS_DIR = PACKAGE_DIR / "user_commands"
 
 
-def pin_root() -> Path:
-    return Path(os.environ.get("SUPERMODEL_PIN_ROOT", "/usr/local/share/supermodel"))
+TRUST_MODES = ("standard", "strict")
+
+
+def trust(root: str | os.PathLike | None = None) -> str:
+    """The project's trust mode (`trust:` in supermodel.yaml).
+
+    standard: no sudo, no terminal, no passphrase. The agent runs freeze / crown / promote / unfreeze
+      after the modeler approves each in Claude Code's permission prompt; the pin and the holdout key
+      live in ~/.supermodel. Catches mistakes and leakage; not proof against an agent set on cheating.
+    strict: the pin, guards and managed settings are root-owned (sudo), modeler-only commands need a
+      real terminal and the holdout takes a passphrase. Projects without a `trust:` key are strict.
+    """
+    r = Path(root) if root is not None else find_project_root()
+    if r is None or not (r / "supermodel.yaml").is_file():
+        return "strict"
+    import yaml
+    try:
+        cfg = yaml.safe_load((r / "supermodel.yaml").read_text()) or {}
+    except yaml.YAMLError:
+        return "strict"
+    mode = cfg.get("trust") if isinstance(cfg, dict) else None
+    return mode if mode in TRUST_MODES else "strict"
+
+
+def standard(root: str | os.PathLike | None = None) -> bool:
+    return trust(root) == "standard"
+
+
+def user_root() -> Path:
+    """Where standard-trust projects keep their pins and holdout keys (outside every repo)."""
+    return Path(os.environ.get("SUPERMODEL_USER_ROOT", str(Path.home() / ".supermodel")))
+
+
+def keys_dir() -> Path:
+    return user_root() / "keys"
+
+
+def pin_root(root: str | os.PathLike | None = None) -> Path:
+    if os.environ.get("SUPERMODEL_PIN_ROOT"):
+        return Path(os.environ["SUPERMODEL_PIN_ROOT"])
+    return user_root() / "pins" if standard(root) else Path("/usr/local/share/supermodel")
 
 
 def hooks_dir() -> Path:
-    return Path(os.environ.get("SUPERMODEL_HOOKS_DIR", str(pin_root() / "hooks")))
+    """The root-owned hook scripts of a strict install (standard projects run the package's own hooks)."""
+    return Path(os.environ.get("SUPERMODEL_HOOKS_DIR", "/usr/local/share/supermodel/hooks"))
 
 
 def managed_settings_path() -> Path:

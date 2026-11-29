@@ -15,7 +15,7 @@ The unit of work is a Method in modeling/methods/. Run it only via runner/run.py
 experiments/ holds config and results only (method name, params, seed). Never write Python there.
 Never compute scores yourself; runner/run.py scores with the frozen eval/evaluate.py.
 A method reads only its `inputs` (eval/cases/dev/inputs, or data.source) and writes only to its out_dir. It never reads answers/ or anything else in eval/; a run that writes outside its experiment folder and modeling/ is a crash.
-Before the modeler freezes, run `supermodel freeze` yourself: without a terminal it runs every freeze check and writes nothing, so fix what it reports first. Add `--accept-suggestions` only after the modeler confirms the suggested values in chat. The final `supermodel freeze` (holdout passphrase, sudo), pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
+Freeze, crown, promote and unfreeze depend on `trust:` in supermodel.yaml. `trust: standard`: when the modeler says to ("freeze", "crown E014", "promote"), run it yourself (`supermodel freeze [--accept-suggestions]`, `supermodel crown E### --reason "..."`, `supermodel promote`, `supermodel unfreeze --reason "..."`); Claude Code asks them to approve each one, no sudo or passphrase. Add `--accept-suggestions` only after the modeler confirms the suggested values in chat. `trust: strict` (or no `trust:` key): run `supermodel freeze --check` yourself and fix what it reports; the final freeze, pin, crown, promote and unfreeze are the modeler's, in their own terminal; tell them the exact command. Either way `supermodel freeze --check` runs every check and writes nothing.
 A result within the primary's std is inconclusive, not an improvement. Say so plainly.
 End sessions with /wrap-up.
 
@@ -28,9 +28,9 @@ End sessions with /wrap-up.
 | "Try the same method with a smaller step" | `/new-experiment` changing only `method.params` |
 | "Run E014 again with seed 7" | `/new-experiment` with E014 as parent, changing only `seed` |
 | "The scoring is wrong", "add a check" | The evaluator is the modeler's and is frozen. Stop and explain; only the modeler runs `supermodel unfreeze` |
-| "Lock in the evaluator" | `supermodel freeze` (add `--accept-suggestions` if the modeler confirmed them in chat): checks only; fix what it reports, then tell the modeler to run `supermodel freeze` in their terminal (passphrase if there is a holdout, then one sudo prompt to install and pin) |
+| "Lock in the evaluator", "freeze" | standard trust: `supermodel freeze` (`--accept-suggestions` if the modeler confirmed them), approved in Claude Code. strict: `supermodel freeze --check`, fix what it reports, then the modeler runs `supermodel freeze` in their terminal |
 | "How are we doing?", "what's best?" | `/status` (no new runs) |
-| "Make E014 the champion" | Summarize the case, then tell the modeler: `supermodel crown E014 --reason "..."` |
+| "Make E014 the champion" | Summarize the case; standard trust: run `supermodel crown E014 --reason "..."` (approved in Claude Code); strict: tell the modeler the command |
 | "Is this good enough to ship?" | Tell the modeler: `supermodel promote` (needs holdout cases; reports unavailable without them; refused if modeling/ changed since the crown, so re-crown first) |
 | "Let's plan the next round", "write up how we'll do X" | A plan in docs/plans/<date>-<topic>.md; keep its status current as steps finish |
 | "Remember that…", "note for next time" | Add to the matching docs/notes/<topic>.md (or start one) |

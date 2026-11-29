@@ -91,6 +91,40 @@ def is_installed(project: Path | None = None) -> bool:
     return set(deny_rules(project)) <= deny
 
 
+def project_hook_settings(root: Path) -> dict:
+    """Claude Code hooks for a standard-trust project, in its own .claude/settings.json: the same guards
+    as a strict install, run with the project's Python (no root-owned copies, no managed settings)."""
+    from supermodel import venv
+    py = venv.python(root) if venv.python(root).exists() else Path(sys.executable)
+
+    def cmd(name):
+        return {"type": "command", "command": f'"{py}" "{paths.HOOK_SOURCE_DIR / name}"'}
+    return {
+        "SessionStart": [{"hooks": [cmd("session_start.py")]}],
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [cmd("guard_bash.py")]},
+            {"matcher": "Write|Edit|MultiEdit|NotebookEdit|Read", "hooks": [cmd("guard_write.py")]},
+        ],
+        "Stop": [{"hooks": [cmd("session_end.py")]}],
+    }
+
+
+def install_project_hooks(root: Path) -> Path:
+    """Write the guard hooks into the project's .claude/settings.json (keeps everything else in it)."""
+    p = Path(root) / ".claude" / "settings.json"
+    p.parent.mkdir(exist_ok=True)
+    try:
+        s = json.loads(p.read_text()) if p.exists() else {}
+    except ValueError:
+        s = {}
+    s["hooks"] = project_hook_settings(Path(root))
+    perms = dict(s.get("permissions") or {})
+    perms["deny"] = list(dict.fromkeys((perms.get("deny") or []) + deny_rules(None)))
+    s["permissions"] = perms
+    p.write_text(json.dumps(s, indent=2) + "\n")
+    return p
+
+
 def install(project: Path | None = None) -> int:
     if not (paths.test_mode() or paths.is_root()):
         print("`supermodel install` writes root-owned files; run it with sudo.", file=sys.stderr)

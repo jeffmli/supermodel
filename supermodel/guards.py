@@ -29,6 +29,8 @@ SEGMENT_SPLIT = re.compile(r"\s*(?:;|&&|\|\||\||\n)\s*")
 
 
 HOLDOUT_REASON = "the holdout is read only by `supermodel promote`"
+KEYS = re.compile(r"\.supermodel[/\\]+keys|supermodel/keys")
+KEYS_REASON = "holdout keys are read only by `supermodel promote`; never open or copy them"
 GLOB_CHARS = set("*?[{")
 SEALED_NAMES = ("holdout", "holdout.tar.age")
 # What promote writes into champion/ from the holdout (custom outputs, supervised predictions).
@@ -134,9 +136,9 @@ def protected_reason(p: Path, root: Path, frozen: bool) -> str | None:
             return f"{p.name} is written only by runner/run.py"
         if "artifacts" in p.parts:
             return "artifacts are written only by runner/run.py"
-    for base in (paths.hooks_dir(), paths.pin_root()):
+    for base in (paths.hooks_dir(), paths.pin_root(root), paths.user_root()):
         if _under(p, base):
-            return "the trust anchor (hooks, pin files) is root-owned and not editable"
+            return "the trust anchor (hooks, pin files, holdout keys) is not editable by the agent"
     if p == paths.managed_settings_path().resolve(strict=False):
         return "managed settings are not editable"
     return None
@@ -212,15 +214,22 @@ def check_bash(command: str, cwd: Path) -> None:
     if root is None:
         return
     frozen = _is_frozen(root)
-    if MODELER_ONLY.search(command):
+    if KEYS.search(command) or str(paths.keys_dir()) in os.path.expanduser(command):
+        raise Block(KEYS_REASON)
+    standard = paths.standard(root)
+    asks = []  # approval prompts wait until every hard block has been checked
+    m = MODELER_ONLY.search(command)
+    if m and not standard:
         raise Block("pin, crown, promote, unfreeze and install are run by the modeler in their own terminal. "
                     "Tell them the exact command instead.")
+    if m:
+        asks.append(f"the agent wants to run `supermodel {m.group(1)}`, which changes the frozen evaluation or the "
+                    "champion. Approve only if you asked for it.")
     if HOLDOUT.search(command):
         raise Block(HOLDOUT_REASON)
     _check_champion_probe(command, cwd, root)
     if (root / "eval" / "cases").exists():
         _check_cases_probe(command, cwd, root)
-    asks = []  # approval prompts wait until every hard block has been checked
     for seg in SEGMENT_SPLIT.split(command):
         if not seg.strip():
             continue
@@ -228,7 +237,11 @@ def check_bash(command: str, cwd: Path) -> None:
             _check_segment(seg, cwd, root, frozen)
         except Ask as a:
             asks.append(str(a))
-    if AGENT_FREEZE.search(command) and "--accept-suggestions" in command:
+    if AGENT_FREEZE.search(command) and standard and "--check" not in command:
+        asks.append("the agent wants to freeze the evaluation design (split, holdout, metric) and pin it"
+                    + (", accepting every `# suggested:` value" if "--accept-suggestions" in command else "")
+                    + ". Approve only if you confirmed them.")
+    elif AGENT_FREEZE.search(command) and "--accept-suggestions" in command:
         asks.append("the agent wants to accept every `# suggested:` value in supermodel.yaml and run the freeze checks. "
                     "Approve only if you confirmed those values.")
     if re.search(r"(^|[\s/])runner/run\.py\b", command) or re.search(r"-m\s+runner\.run\b", command):
@@ -302,6 +315,8 @@ def check_file_tool(tool: str, tool_input: dict, cwd: Path) -> None:
     root = paths.find_project_root(p.parent if p.parent.exists() else cwd) or paths.find_project_root(cwd)
     if root is None:
         return
+    if _under(p, paths.keys_dir()):
+        raise Block(KEYS_REASON)
     if tool == "Read" or tool == "Grep" or tool == "Glob":
         if HOLDOUT.search(str(p)) or (p.name.startswith("holdout.") and _under(p, root / "eval")) \
                 or is_champion_holdout(p, root):

@@ -107,7 +107,7 @@ def _git_commit_all(root: Path, message: str) -> None:
 
 
 def init_blank(root: Path, *, project_id: str | None = None, git_init: bool = True,
-               brief: str | None = None) -> dict:
+               brief: str | None = None, trust: str = "strict") -> dict:
     """Step 1 of setup: a blank project with the core template and `kind: unset`."""
     root = Path(root).resolve()
     if (root / "supermodel.yaml").exists():
@@ -118,6 +118,9 @@ def init_blank(root: Path, *, project_id: str | None = None, git_init: bool = Tr
     (root / "supermodel.yaml").write_text(
         "# Supermodel project config. The kind is set by /setup (`supermodel configure`).\n"
         + _dump_section("project", {"id": pid}, None) + "kind: unset\n"
+        + "# standard: freeze/crown/promote run by the agent after your approval, no sudo or passphrase.\n"
+        + "# strict: root-owned pin and guards, those commands only in your terminal, holdout passphrase.\n"
+        + f"trust: {trust}\n"
         + _dump_section("keep_rule", {"k": 1.0, "min_sd": 0.0001}, None)
         + _dump_section("run", {"timeout_s": 3600}, None))
     mem = root / "memory"
@@ -214,8 +217,10 @@ def configure(root: Path, kind: str, *, brief: str | None = None, answers: dict 
         rec.parent.mkdir(parents=True, exist_ok=True)
         rec.write_text(json.dumps({"kind": kind, "files": written}, indent=2, sort_keys=True) + "\n")
     _set_kind(root, kind)
+    before = C.parse(C.read_text(root))
     result = k.scaffold(root, {**opts, "brief": brief, "answers": answers or {},
                                "reconfigure": applied_kind == kind})
+    _keep_project_keys(root, before)
     summary = result.get("summary", "")
     if applied_kind is not None and applied_kind != kind:
         summary = f"Switched from {applied_kind}. " + summary
@@ -228,8 +233,20 @@ _CUSTOM_OPTS = ("primary", "direction")
 _SUPERVISED_OPTS = ("source", "task_type", "target", "id_cols", "entity_col", "time_col", "query_col", "series_col")
 
 
+KEPT_KEYS = ("trust", "dependencies", "notes")
+
+
+def _keep_project_keys(root: Path, before: dict) -> None:
+    """A kind's scaffold rewrites supermodel.yaml; keep the project-level keys it doesn't own."""
+    path = Path(root) / "supermodel.yaml"
+    after = yaml.safe_load(path.read_text()) or {}
+    extra = {k: before[k] for k in KEPT_KEYS if k in before and k not in after}
+    if extra:
+        path.write_text(path.read_text().rstrip("\n") + "\n" + yaml.safe_dump(extra, sort_keys=False))
+
+
 def init_project(root: Path, *, kind: str | None = None, project_id: str | None = None, brief: str | None = None,
-                 answers: dict | None = None, git_init: bool = True, **opts) -> dict:
+                 answers: dict | None = None, git_init: bool = True, trust: str = "strict", **opts) -> dict:
     """One-step shortcut: init_blank, then configure when a kind or kind options are given."""
     from supermodel import kinds
     root = Path(root).resolve()
@@ -243,7 +260,7 @@ def init_project(root: Path, *, kind: str | None = None, project_id: str | None 
             kind = "supervised"
     if kind is not None:
         kinds.get(kind).check_options(root, opts)  # fail before writing anything
-    out = init_blank(root, project_id=project_id, git_init=git_init, brief=None if kind else brief)
+    out = init_blank(root, project_id=project_id, git_init=git_init, brief=None if kind else brief, trust=trust)
     if kind is None:
         return out
     return {**out, **configure(root, kind, brief=brief, answers=answers, **opts)}
