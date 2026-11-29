@@ -88,3 +88,50 @@ def test_notebook_tree_links_source_output_and_helpers(tmp_path):
     assert f"[2026-11-29-lags.py]({abs_root}/eda/2026-11-29-lags.py)" in out
     assert "[2026-11-29-lags.html](" in out
     assert out.count("[plotting.py](") == 1
+
+
+def _scored(root, exp, **over):
+    import json
+    (root / "supermodel.yaml").write_text(yaml.safe_dump({
+        "project": {"id": "t"}, "kind": "supervised",
+        "task": {"type": "regression", "target": "y"},
+        "metric": {"primary": "custom:rmse_starters", "direction": "lower"}, "keep_rule": {"k": 1.0}}))
+    (root / "experiments/ledger.tsv").write_text(
+        "id\tparent\tcommit\teval_version\tmodel\tmetric\tmetric_sd\tdelta_vs_best\tdelta_vs_champion\tstatus\t"
+        "runtime_s\tdescription\ttracking_url\n"
+        "E030\t\tabc\t6\tlinear\t6.5466\t0.0600\t\t\tkeep\t8\tbest\t\n"
+        "E002\tE001\tdef1234\t6\tlinear\t6.6167\t0.0673\t-0.0701\t\tdiscard\t8.3\tlags help\t\n")
+    folds = [{"fold": i, "n_train": n, "n_val": v, "train_range": ["2012-09-01 00:00:00", f"{2023 + i}-01-31 00:00:00"],
+              "val_range": [f"{2023 + i}-03-01", f"{2023 + i}-10-31"], "fit_s": s}
+             for i, (n, v, s) in enumerate([(60258, 5810, 3.5), (66068, 5876, 2.2), (71944, 6041, 2.6)])]
+    res = {"id": "E002", "experiment": exp.name, "commit": "def1234", "eval_version": 6, "model": "linear",
+           "status": "discard", "metric": {"primary": {"name": "custom:rmse_starters", "value": 6.6167, "std": 0.0673}},
+           "folds": folds, "paired_vs_best": {"against": "E030", "per_fold_delta": [-0.05, -0.09, -0.07]},
+           "delta_vs_best": -0.0701, "delta_vs_champion": None, "best_at_run": "E030", "runtime_s": 8.3, **over}
+    (exp / "results.json").write_text(json.dumps(res))
+    return res
+
+
+def test_run_card_says_what_the_status_means_and_links_everything(tmp_path):
+    root, exp = _project(tmp_path)
+    _scored(root, exp)
+    (exp / "artifacts").mkdir()
+    out = review.run_card(root, exp)
+    assert out.startswith("## E002 · discard\n")
+    assert "**custom:rmse_starters 6.6167 ± 0.0673** (lower is better)" in out
+    assert "0.0701 worse than the best run E030 (6.5466), beyond the noise band of 0.0673 (1 × sd). Not kept." in out
+    assert "worse on 3 of 3 folds" in out
+    assert "eval v6 · 3 folds · model `linear` · commit `def1234` · 8.3 s" in out  # version is not the fold count
+    assert "| 0 | 60,258 | 5,810 | 2012-09-01 → 2023-01-31 | 2023-03-01 → 2023-10-31 | 3.5 s |" in out
+    assert "### Where everything lives" in out and "## Review" not in out
+    assert "[ledger.tsv:3](" in out and "E002's ledger row" in out
+    assert "[artifacts](" in out and "[results.json](" in out and "step `lag_features`" in out
+
+
+def test_run_card_inconclusive_and_crash(tmp_path):
+    root, exp = _project(tmp_path)
+    _scored(root, exp, status="inconclusive", delta_vs_best=0.01)
+    assert "inside the noise band of 0.0673 (1 × sd). Inconclusive: not an improvement." in review.run_card(root, exp)
+    _scored(root, exp, status="crash", metric=None, folds=None, error="ValueError: boom")
+    out = review.run_card(root, exp)
+    assert "**Crashed:** ValueError: boom. No score was recorded." in out and "| fold |" not in out

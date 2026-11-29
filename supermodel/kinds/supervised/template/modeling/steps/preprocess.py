@@ -32,8 +32,9 @@ class ImputeMedian:
 
     def transform(self, X):
         X = X.copy()
-        for c in self.flag_cols_:
-            X[f"{c}__missing"] = X[c].isna().astype(np.int8)
+        if self.flag_cols_:  # added in one concat: one column at a time fragments the frame
+            flags = {f"{c}__missing": X[c].isna().astype(np.int8) for c in self.flag_cols_}
+            X = pd.concat([X, pd.DataFrame(flags, index=X.index)], axis=1)
         for c, m in self.medians_.items():
             if c in X:
                 X[c] = X[c].fillna(m)
@@ -73,11 +74,12 @@ class OneHot:
 
     def transform(self, X):
         X = X.copy()
+        dummies = {}
         for c, levels in self.levels_.items():
             v = X.pop(c).astype(str)
             for lv in levels:
-                X[f"{c}=={lv}"] = (v == lv).astype(np.int8)
-        return X
+                dummies[f"{c}=={lv}"] = (v == lv).astype(np.int8)
+        return pd.concat([X, pd.DataFrame(dummies, index=X.index)], axis=1) if dummies else X
 
 
 @register_step("standard_scale")

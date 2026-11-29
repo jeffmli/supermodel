@@ -121,7 +121,7 @@ def code_entries(root: Path, exp_cfg: dict, committed: set[str] = frozenset(),
 
 
 def for_experiment(root: Path, exp_dir: Path, *, commit: str | None = None,
-                   extra: list[tuple[str, int | None, str]] = ()) -> str:
+                   extra: list[tuple[str, int | None, str]] = (), heading: str | None = None) -> str:
     root = Path(root).resolve()
     exp_dir = Path(exp_dir).resolve()
     exp_cfg = yaml.safe_load((exp_dir / "config.yaml").read_text()) or {}
@@ -130,10 +130,159 @@ def for_experiment(root: Path, exp_dir: Path, *, commit: str | None = None,
     entries += list(extra)
     committed, dirty = _changed(root, commit, exp_dir.name)
     code = code_entries(root, exp_cfg, committed, dirty)
-    lines = [f"## Review {exp_dir.name.split('-')[0]}: where the code lives", "",
-             f"Project: `{root}`", "", "Record and results:", *_tree(root, entries)]
+    head = [heading, ""] if heading else [f"## Review {exp_dir.name.split('-')[0]}: where the code lives", "",
+                                          f"Project: `{root}`", ""]
+    lines = [*head, "Record and results:", *_tree(root, entries)]
     lines += ["", "Code the run executed (line numbers point at each component):", *_tree(root, code)] if code else \
         ["", "No registered component in modeling/ matched this config; check config.yaml."]
+    return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------ run card
+def _num(x) -> float | None:
+    try:
+        return None if x in (None, "") else float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _short(v) -> str:
+    """A fold-range end as the runner recorded it, without a midnight time."""
+    s = str(v)
+    for tail in (" 00:00:00", "T00:00:00"):
+        if s.endswith(tail):
+            s = s[: -len(tail)]
+    return s
+
+
+def _rows(n) -> str:
+    return f"{int(n):,}" if isinstance(n, (int, float)) else "?"
+
+
+def _verdict(res: dict, best: dict | None, band: float | None, k: float) -> str:
+    """One plain sentence: what the status means against the keep-rule reference."""
+    status, d = res.get("status"), _num(res.get("delta_vs_best"))
+    if status == "crash":
+        return f"**Crashed:** {res.get('error') or 'see run.log'}. No score was recorded."
+    if d is None or best is None:
+        return (f"First scored run on eval v{res.get('eval_version')}: it is the reference "
+                "later runs are compared with.")
+    ref = f"the best run {best['id']} ({_num(best.get('metric')):.4f})" if _num(best.get("metric")) is not None \
+        else f"the best run {best['id']}"
+    noise = "" if band is None else f" the noise band of {band:.4f} ({k:g} × sd)"
+    if status == "discard":
+        return f"{abs(d):.4f} worse than {ref}, beyond{noise}. Not kept."
+    if status == "keep" and band is not None and abs(d) <= band:
+        return f"Within{noise} of {ref}; kept because it is a simplification."
+    if status == "keep":
+        return f"{d:.4f} better than {ref}, beyond{noise}. Kept: {res['id']} is the new best."
+    word = "better" if d > 0 else "worse"
+    return f"{abs(d):.4f} {word} than {ref}, inside{noise}. Inconclusive: not an improvement."
+
+
+def _fold_table(folds: list[dict]) -> list[str]:
+    if not folds or not all(isinstance(f, dict) and "n_train" in f for f in folds):
+        return []
+    ranges = any("train_range" in f for f in folds)
+    head = "| fold | train rows | validation rows |" + (" train range | validation range |" if ranges else "") \
+        + " fit time |"
+    out = [head, "|" + "---|" * (head.count("|") - 1)]
+    for f in folds:
+        cells = [str(f.get("fold", "")), _rows(f.get("n_train")), _rows(f.get("n_val"))]
+        if ranges:
+            cells += [" → ".join(_short(v) for v in f.get(key) or ["", ""]) for key in ("train_range", "val_range")]
+        fit = _num(f.get("fit_s"))
+        cells.append("" if fit is None else f"{fit:.1f} s")
+        out.append("| " + " | ".join(cells) + " |")
+    return out
+
+
+def run_card(root: Path, exp_dir: Path) -> str:
+    """What `supermodel run` prints: the result in plain words, the folds it trained on, and links
+    to everything about the experiment. Built from results.json, the ledger and the config, so it
+    reads the same for every project whatever version of runner/run.py produced the run."""
+    import csv
+    import json
+
+    from supermodel import config as C
+
+    root, exp_dir = Path(root).resolve(), Path(exp_dir).resolve()
+    res = json.loads((exp_dir / "results.json").read_text())
+    eid = res.get("id") or exp_dir.name.split("-")[0]
+    ledger = root / "experiments" / "ledger.tsv"
+    rows = list(csv.DictReader(ledger.open(newline=""), delimiter="\t")) if ledger.exists() else []
+    try:
+        cfg = C.load(root, complete=False)
+    except Exception:  # noqa: BLE001 - the card never fails over a config problem
+        try:
+            cfg = C.parse(C.read_text(root))
+        except Exception:  # noqa: BLE001
+            cfg = {}
+    keep = cfg.get("keep_rule") or {}
+    k = _num(keep.get("k")) or 1.0
+    prim = (res.get("metric") or {}).get("primary") or {}
+    sd = _num(prim.get("std"))
+    band = k * max(sd or 0.0, _num(keep.get("min_sd")) or 0.0) if prim else None
+    try:
+        direction = C.direction(cfg)
+    except Exception:  # noqa: BLE001
+        direction = None
+    best = next((r for r in rows if r["id"] == res.get("best_at_run")), None)
+    folds = res.get("folds") or []
+
+    status = res.get("status") or "?"
+    lines = [f"## {eid} · {status}", ""]
+    if prim:
+        better = {"lower": " (lower is better)", "higher": " (higher is better)"}.get(direction, "")
+        spread = f" ± {sd:.4f}" if sd is not None else ""
+        lines += [f"**{prim.get('name')} {prim['value']:.4f}{spread}**{better}", ""]
+    lines += [_verdict(res, best, band, k)]
+
+    paired = res.get("paired_vs_best") or {}
+    per = paired.get("per_fold_delta") or []
+    if per:
+        worse = sum(per) < 0
+        n = sum((d < 0) if worse else (d > 0) for d in per)
+        lines += [f"Fold by fold against {paired.get('against')}: {'worse' if worse else 'better'} on {n} of "
+                  f"{len(per)} folds."]
+    champ_path = root / "champion" / "champion.json"
+    champ = json.loads(champ_path.read_text()) if champ_path.exists() else None
+    dc = _num(res.get("delta_vs_champion"))
+    champ_id = (champ or {}).get("experiment", "").split("-")[0]
+    if dc is not None and champ_id and champ_id != (best or {}).get("id"):
+        lines += [f"Against the champion {champ_id}: {abs(dc):.4f} {'better' if dc > 0 else 'worse'}."]
+    train = (((res.get("metric") or {}).get("train") or {}).get(prim.get("name")) or {}).get("value") if prim else None
+    if train is not None:
+        gap = _num((res.get("metric") or {}).get("overfit_gap"))
+        lines += [f"Train {train:.4f} against validation {prim['value']:.4f}"
+                  + ("" if gap is None else f": gap {gap:+.4f} (larger means more overfitting)") + "."]
+    if status == "keep" and champ_id and champ_id != eid:
+        lines += [f"{eid} is the new best but not the champion ({champ_id}); crowning is the modeler's call: "
+                  f"`supermodel crown {eid} --reason \"...\"`."]
+
+    facts = [f"eval v{res.get('eval_version')}"]
+    facts += [f"{len(folds)} fold{'s' * (len(folds) != 1)}"] if folds else []
+    facts += [f"model `{res['model']}`"] if res.get("model") else []
+    facts += [f"commit `{res['commit']}`"] if res.get("commit") else []
+    facts += [f"{res['runtime_s']:g} s"] if isinstance(res.get("runtime_s"), (int, float)) else []
+    lines += ["", " · ".join(facts)]
+    table = _fold_table(folds)
+    if table:
+        lines += ["", *table]
+
+    rel_dir = exp_dir.relative_to(root).as_posix()
+    extra = []
+    if (exp_dir / "artifacts").is_dir():
+        extra.append((f"{rel_dir}/artifacts", None, "fitted fold models and out-of-fold predictions"))
+    if (exp_dir / "backtests").is_dir():
+        extra.append((f"{rel_dir}/backtests", None, "links to this experiment's backtests"))
+    line = next((i + 2 for i, r in enumerate(rows) if r["id"] == eid), None)
+    if line:
+        extra.append(("experiments/ledger.tsv", line, f"{eid}'s ledger row"))
+    if (root / "champion" / "model_card.md").exists():
+        extra.append(("champion/model_card.md", None, f"current champion {champ_id}".rstrip()))
+    lines += ["", for_experiment(root, exp_dir, commit=res.get("commit"), extra=extra,
+                                 heading="### Where everything lives").rstrip("\n")]
     return "\n".join(lines) + "\n"
 
 

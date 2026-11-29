@@ -254,15 +254,32 @@ def cmd_eda(a):
 def cmd_run(a):
     """Run one experiment with this interpreter (the one that has supermodel installed)."""
     import subprocess
+    from supermodel import memory
     root = _root(a)
-    rc = subprocess.call([sys.executable, str(root / "runner" / "run.py"), a.experiment], cwd=root)
-    if rc != 3:  # a refused run wrote nothing worth reviewing
-        _print_review(root, a.experiment)
-    return rc
+    before = {r["id"] for r in memory.ledger_rows(root)}
+    # run.py's own summary lines are replaced by one run card per new ledger row (a stale
+    # champion's re-score runs first); refusals go to stderr, which passes straight through.
+    r = subprocess.run([sys.executable, str(root / "runner" / "run.py"), a.experiment], cwd=root,
+                       stdout=subprocess.PIPE, text=True)
+    new = [row["id"] for row in memory.ledger_rows(root) if row["id"] not in before]
+    if not new:
+        print(r.stdout, end="")
+        if r.returncode != 3:  # a refused run wrote nothing worth reviewing
+            _print_review(root, a.experiment)
+        return r.returncode
+    own = tuple(f"{eid}:" for eid in new) + ("Note: the new best",)
+    rest = [line for line in r.stdout.splitlines() if line.strip() and not line.startswith(own)]
+    if rest:
+        print("\n".join(rest) + "\n")
+    for i, eid in enumerate(new):
+        print(("\n" if i else ""), end="")
+        _print_review(root, eid)
+    return r.returncode
 
 
 def _print_review(root: Path, target: str) -> bool:
-    """Print the linked file tree for E### or a notebook; never fail the command over it."""
+    """Print the run card for E### (the linked file tree before it has results) or a notebook's
+    file tree; never fail the command over it."""
     from supermodel import experiments, review
     try:
         if target.endswith(".py"):
@@ -271,8 +288,10 @@ def _print_review(root: Path, target: str) -> bool:
             return True
         exp_dir = experiments.find(root, target)
         res = exp_dir / "results.json"
-        commit = json.loads(res.read_text()).get("commit") if res.exists() else None
-        print("\n" + review.for_experiment(root, exp_dir, commit=commit), end="")
+        if res.exists():
+            print(review.run_card(root, exp_dir), end="")
+            return True
+        print("\n" + review.for_experiment(root, exp_dir), end="")
         return True
     except Exception as exc:  # noqa: BLE001
         print(f"(could not list the files for {target}: {exc})", file=sys.stderr)
