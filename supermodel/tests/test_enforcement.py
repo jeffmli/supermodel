@@ -89,7 +89,7 @@ def test_stale_pin_blocks_run(tampered):
     r = tampered.run(eid)
     assert r.returncode == 3 and "keep_rule" in r.stderr
     b = bash(tampered, f"python runner/run.py {eid}")
-    assert b.returncode == 2 and "re-pins" in b.stderr
+    assert b.returncode == 2 and "pin matches again" in b.stderr and "sudo supermodel pin" in b.stderr  # strict
 
 
 def test_edited_runner_is_detected(tampered):
@@ -331,17 +331,21 @@ def test_modeler_commands_need_a_terminal(p):
     assert p.cli("promote", "E001").returncode == 2  # never takes an experiment ID
 
 
-def test_managed_settings_written(p):
-    s = json.loads(paths.Path(p.env["SUPERMODEL_MANAGED_SETTINGS"]).read_text())
-    assert s["allowManagedHooksOnly"] is True
+def test_strict_install_is_project_scoped(p):
+    """The guards live in the project's own settings; nothing machine-wide is written."""
+    assert not paths.Path(p.env["SUPERMODEL_MANAGED_SETTINGS"]).exists()
+    sp = p.root / ".claude" / "settings.json"
+    s = json.loads(sp.read_text())
+    assert "allowManagedHooksOnly" not in s
     deny = s["permissions"]["deny"]
     for rule in ("Bash(sudo:*)", "Edit(.claude/**)", "Write(eval/**)", "Edit(champion/**)",
                  "Write(experiments/ledger.tsv)", "Read(eval/splits/holdout.*)", "Read(eval/cases/holdout/**)",
                  "Read(eval/cases/holdout.tar.age)", "Read(champion/holdout_*)"):
         assert rule in deny
-    assert any(r.startswith("Edit(//") for r in deny)  # absolute, project-specific rules
-    assert set(s["hooks"]) == {"SessionStart", "PreToolUse", "Stop"}
     hooks_dir = paths.Path(p.env["SUPERMODEL_HOOKS_DIR"])
+    assert set(s["hooks"]) == {"SessionStart", "PreToolUse", "Stop"}
+    assert s["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == f'"{hooks_dir / "guard_bash.py"}"'
+    assert not sp.stat().st_mode & 0o222  # read-only settings
     assert not (hooks_dir / "guard_bash.py").stat().st_mode & 0o222  # read-only scripts
 
 

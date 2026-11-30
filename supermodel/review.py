@@ -160,8 +160,10 @@ def _rows(n) -> str:
 
 
 def _verdict(res: dict, best: dict | None, band: float | None, k: float) -> str:
-    """One plain sentence: what the status means against the keep-rule reference."""
+    """One plain sentence: how the run compares with the best run, and whether the gap is beyond noise.
+    Reads the old labels (keep / discard / inconclusive) too, for runs from older runners."""
     status, d = res.get("status"), _num(res.get("delta_vs_best"))
+    status = {"keep": "better", "discard": "worse", "inconclusive": "within_noise"}.get(status, status)
     if status == "crash":
         return f"**Crashed:** {res.get('error') or 'see run.log'}. No score was recorded."
     if d is None or best is None:
@@ -169,15 +171,45 @@ def _verdict(res: dict, best: dict | None, band: float | None, k: float) -> str:
                 "later runs are compared with.")
     ref = f"the best run {best['id']} ({_num(best.get('metric')):.4f})" if _num(best.get("metric")) is not None \
         else f"the best run {best['id']}"
-    noise = "" if band is None else f" the noise band of {band:.4f} ({k:g} × sd)"
-    if status == "discard":
-        return f"{abs(d):.4f} worse than {ref}, beyond{noise}. Not kept."
-    if status == "keep" and band is not None and abs(d) <= band:
-        return f"Within{noise} of {ref}; kept because it is a simplification."
-    if status == "keep":
-        return f"{d:.4f} better than {ref}, beyond{noise}. Kept: {res['id']} is the new best."
+    noise = res.get("noise") or {}
+    how = {"paired": f", from the fold-by-fold differences over {noise.get('n_units')} folds or cases",
+           "spread": f", {k:g} × this run's sd", "none": ", min_sd only: no noise estimate"}.get(noise.get("method"),
+                                                                                              f", {k:g} × sd")
+    band_txt = "" if band is None else f" the noise band of ±{band:.4f}{how}"
     word = "better" if d > 0 else "worse"
-    return f"{abs(d):.4f} {word} than {ref}, inside{noise}. Inconclusive: not an improvement."
+    if status == "better" and band is not None and abs(d) <= band:  # an old simplification keep
+        return f"Within{band_txt} of {ref}; recorded as kept because it is a simplification."
+    if status == "better":
+        return f"{d:.4f} better than {ref}, beyond{band_txt}. {res['id']} is the new best."
+    if status == "worse":
+        return f"{abs(d):.4f} worse than {ref}, beyond{band_txt}."
+    simpler = " It is a simplification, so prefer it if the extra complexity isn't worth the difference." \
+        if res.get("simplification") else ""
+    return f"{abs(d):.4f} {word} than {ref}, inside{band_txt}. Within noise: not an improvement.{simpler}"
+
+
+def _next_step(res: dict, best: dict | None, champ_id: str) -> str:
+    """One line on what to do now, so the run card is enough without rereading the ledger or decisions."""
+    eid = res.get("id") or "?"
+    status = {"keep": "better", "discard": "worse", "inconclusive": "within_noise"}.get(res.get("status"),
+                                                                                       res.get("status"))
+    ref = (best or {}).get("id")
+    note = f" Then write 2-5 lines in {res.get('experiment') or eid}/notes.md: what happened and why you think so."
+    if status == "crash":
+        return (f"**Next:** fix the cause shown above (details in run.log) and run the fix as a new experiment; "
+                f"{eid}'s row stays as the record of the crash.")
+    if status == "first" or (status == "better" and ref is None):
+        return f"**Next:** {eid} is the reference; change one thing against it (parent {eid})." + note
+    if status == "better":
+        crown = "" if champ_id else " There is no champion yet; crowning is the modeler's call."
+        return f"**Next:** build on {eid} (use it as the parent).{crown}" + note
+    if status == "worse":
+        return f"**Next:** drop this change; keep {ref} as the parent of the next experiment." + note
+    if status == "within_noise":
+        simpler = " Prefer it only if it's simpler." if res.get("simplification") else ""
+        return (f"**Next:** treat it as no change: report it as within noise, not as an improvement, and keep "
+                f"{ref} as the parent.{simpler}" + note)
+    return "**Next:** see `supermodel status`." + note
 
 
 def _fold_table(folds: list[dict]) -> list[str]:
@@ -222,7 +254,9 @@ def run_card(root: Path, exp_dir: Path) -> str:
     k = _num(keep.get("k")) or 1.0
     prim = (res.get("metric") or {}).get("primary") or {}
     sd = _num(prim.get("std"))
-    band = k * max(sd or 0.0, _num(keep.get("min_sd")) or 0.0) if prim else None
+    band = _num((res.get("noise") or {}).get("band"))
+    if band is None and prim:  # runs from older runners: their band was k x the run's own sd
+        band = k * max(sd or 0.0, _num(keep.get("min_sd")) or 0.0)
     try:
         direction = C.direction(cfg)
     except Exception:  # noqa: BLE001
@@ -256,9 +290,10 @@ def run_card(root: Path, exp_dir: Path) -> str:
         gap = _num((res.get("metric") or {}).get("overfit_gap"))
         lines += [f"Train {train:.4f} against validation {prim['value']:.4f}"
                   + ("" if gap is None else f": gap {gap:+.4f} (larger means more overfitting)") + "."]
-    if status == "keep" and champ_id and champ_id != eid:
+    if status in ("better", "keep") and champ_id and champ_id != eid:
         lines += [f"{eid} is the new best but not the champion ({champ_id}); crowning is the modeler's call: "
                   f"`supermodel crown {eid} --reason \"...\"`."]
+    lines += [_next_step(res, best, champ_id)]
 
     facts = [f"eval v{res.get('eval_version')}"]
     facts += [f"{len(folds)} fold{'s' * (len(folds) != 1)}"] if folds else []

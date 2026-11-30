@@ -38,7 +38,7 @@ Supermodel lets you train and evaluate any ML model by talking to Claude Code. T
 
 What using Supermodel looks like from an empty folder to a first result:
 
-1. **Install once per machine.** Copy the skill into Claude Code, then run `sudo supermodel install` in your own terminal. It writes the managed settings and the root-owned hook scripts. This is the only step that needs admin rights before you have data.
+1. **Install the tool.** `uv tool install supermodel-ml`. Nothing is installed machine-wide: strict projects get root-owned guards of their own at freeze, and standard projects need no admin rights at all.
 2. **Open Claude Code in a new project folder** with your data in `data/` (or a path to it), and say what you're trying to do in plain words, for example "I want to predict which users will churn."
 3. **Give Claude your context.** `/init-project` creates a blank project (`kind: unset`). You then say what you want to build, with whatever you have: a sentence, a doc or a data path. Claude runs `/setup` (see First run: setup from context): it infers the kind and the configuration, takes a schema-only look at the data, writes `memory/brief.md` with its open questions, and fills `supermodel.yaml` with marked guesses. There is no interview.
 4. **Decide the evaluation design.** Claude has suggested a split policy, holdout and metric (or, for custom projects, the evaluation section and an evaluator draft) from your context and the data's structure, and explained each one. You edit or accept them in `supermodel.yaml`, deleting each `# suggested:` marker.
@@ -53,10 +53,10 @@ Supermodel is a shared core plus pluggable kind packs, selected by `kind:` in `s
 
 | Core (every kind) | Supervised pack | Custom pack |
 |---|---|---|
-| `runner/run.py`: pin check, dirty-tree check, commit, subprocess plus timeout, ledger write, keep rule | X/y/meta contract, `ModelClass`, steps, estimators, registry | `Method` interface plus registry in `modeling/methods/` |
-| `runner/ledger.py`, keep rule, statuses | `eval/build_splits.py`, folds, sealed holdout | `eval/evaluate.py` written with the modeler, plus optional sealed holdout cases |
+| `runner/run.py`: pin check, dirty-tree check, commit, subprocess plus timeout, ledger write, noise band | X/y/meta contract, `ModelClass`, steps, estimators, registry | `Method` interface plus registry in `modeling/methods/` |
+| `runner/ledger.py`, noise band, statuses | `eval/build_splits.py`, folds, sealed holdout | `eval/evaluate.py` written with the modeler, plus optional sealed holdout cases |
 | Champion lifecycle (`crown`, `promote`, `history.tsv`, staleness) | `eval/metrics.py`, built-in metric names and directions | Evaluator result contract |
-| Pin and manifest hashing, guards, hooks, managed settings | Config sections `task`, `split`, `holdout`, `metric` | Config section `evaluation` |
+| Pin and manifest hashing, guards, per-project hooks | Config sections `task`, `split`, `holdout`, `metric` | Config section `evaluation` |
 | Memory: brief, state, decisions, sessions, `/wrap-up`, `/status` | Suggestions for split, holdout and metric, plus leakage rules | Suggested evaluation section and evaluator draft |
 | Experiments folder, `/new-experiment`, config-only rule | Leakage-aware EDA helpers | Generic EDA notebook |
 | Config sections `project`, `kind`, `data`, `keep_rule`, `promote`, `run` | Baseline estimators per task type | Baseline is whatever method the modeler names first |
@@ -99,7 +99,7 @@ project/
   supermodel.yaml              # task, split, holdout, metric, keep rule, promote rule, data source
   utils/                       # throwaway scripts and workspace helpers; committed with every run
   .claude/
-    settings.json           # non-security project settings only; guards live in managed settings
+    settings.json           # the guard hooks and deny rules (root-owned in strict projects)
   data/                     # raw data or a pointer to it; gitignored
   eval/                     # FROZEN and root-owned after `supermodel freeze` + `sudo supermodel pin`
     CLAUDE.md
@@ -162,9 +162,13 @@ project/
 Outside the repo, root-owned:
 
 ```
-/Library/Application Support/ClaudeCode/managed-settings.json   # hooks + deny rules
-/usr/local/share/supermodel/hooks/                                  # guard scripts
-/usr/local/share/supermodel/<project_id>/pin.json                   # pinned hashes
+/usr/local/share/supermodel/<project_id>/hooks/      # this project's guard scripts
+/usr/local/share/supermodel/<project_id>/pin.json     # pinned hashes
+```
+
+Nothing machine-wide: no Claude Code managed settings, no shared hooks.
+
+```
 ```
 
 | Folder | Job | Agent may write | Must not contain |
@@ -409,7 +413,7 @@ Each experiment is one folder testing one hypothesis, and it holds config and re
 1. `/new-experiment "<hypothesis>"` creates `E###-<slug>/` with `hypothesis.md` (the hypothesis, the expected effect, the parent experiment) and a `config.yaml` copied from the parent.
 2. If the idea needs new code, Claude adds it to `modeling/` with a test, then edits `config.yaml` to refer to it by name.
 3. `supermodel run E###` (equivalently `python runner/run.py E###`) checks the pin, trains the model class per fold on training rows only, predicts out-of-fold, scores, and writes `results.json`, `run.log` and `artifacts/`.
-4. `runner/ledger.py` appends the row and computes status using the keep rule.
+4. `runner/ledger.py` appends the row with its status against the best run (see Comparing runs).
 5. Claude writes `notes.md` (2 to 5 lines: what happened and its best guess why) and updates `memory/state.md` if the best model changed. If the new best differs from the champion, Claude says so and may recommend crowning it.
 
 Before running, it commits everything that can change the result (`modeling/`, `utils/`, `supermodel.yaml`, `runner/train.py`, `runner/predict.py` and the experiment's `config.yaml`), so every row maps to a commit that reproduces it. Other uncommitted files (data notes, docs, scratch) are ignored; only uncommitted changes in `eval/` refuse the run.
@@ -427,19 +431,21 @@ Before running, it commits everything that can change the result (`modeling/`, `
 | metric_sd | 0.0041 | Std across folds |
 | delta_vs_best | +0.0037 | Sign follows the metric's direction |
 | delta_vs_champion | +0.0021 | Blank if no champion on this eval version |
-| status | keep | keep, discard, inconclusive or crash |
+| status | better | first, better, worse, within_noise or crash (older ledgers: keep, discard, inconclusive) |
 | runtime_s | 412 | Wall clock |
 | description | target-encode region | One line, no tabs |
 | tracking_url | (optional) | Link to the MLflow or W&B run |
 
-### Keep rule
+### Comparing runs
 
-- **keep**: the improvement is beyond k × metric_sd in the right direction. With matching folds, the runner also reports a paired comparison on per-fold deltas against the current best.
-- **inconclusive**: the improvement is within the noise. It's logged, but it doesn't become the new best.
-- **discard**: the result is worse beyond the noise band.
-- On a tie, the simpler change wins. When a change removes code or features and stays within noise, it's marked keep.
+Every scored run is compared with the **best run**: the highest-scoring scored run on the current `eval_version` (the earliest on a tie). Status labels play no part in choosing it, so it can't ratchet down.
 
-The current best is the latest keep row on the current `eval_version`. It is the reference for the keep rule. It is not automatically the champion.
+- **Noise band.** Runs on the same `eval_version` share their folds (custom: their cases), so the runner takes the per-fold (per-case) differences between the new run and the best run. The band is `k` × the 95% interval of their mean (`t(n-1) × sd / √n`), floored at `min_sd`. What both runs find hard cancels out, so this is much tighter than either run's own fold spread. `k` and `min_sd` live in the pinned `keep_rule` section (the name is kept so existing pins stay valid); `k: 1.0` means a 95% interval.
+- **Fallbacks.** Without per-unit scores on both runs (results from older runners, or an evaluator that returns none), the band is `k` × the new run's own std, and with no std at all only `min_sd`; `results.json` records which (`noise.method`: paired, spread or none) and the run card says so.
+- **Statuses.** `first` (the reference on a new eval version), `better` / `worse` (beyond the band), `within_noise` (inside it: logged, not an improvement), `crash`.
+- **Simplifications.** `simplification: true` in an experiment's config doesn't change the status; when such a run lands within noise, the run card says to prefer it. Which model to crown stays the modeler's call: any scored run on the current version can be crowned.
+
+The best run is the reference for new runs. It is not automatically the champion.
 
 ## Champion model
 
@@ -447,9 +453,9 @@ The champion is the one model the modeler likes best and considers eligible for 
 
 | | Best | Champion |
 |---|---|---|
-| Chosen by | The keep rule, automatically | The modeler |
+| Chosen by | The highest score, automatically | The modeler |
 | What it's for | The reference new experiments are compared against | The one model eligible for promotion and shipping |
-| Where it lives | The latest keep row in the ledger | `champion/` |
+| Where it lives | The best-scoring row in the ledger | `champion/` |
 
 ### `champion/` contents
 
@@ -507,7 +513,7 @@ Baseline: E001 — 0.7105 (logistic regression)
 - Consider crowning E014 (beats champion by +0.0022, within 1 sd)
 ```
 
-**Session start**, run by the managed SessionStart hook:
+**Session start**, run by the project's SessionStart hook:
 
 1. Verify the pin file and the manifest. On mismatch, inject a warning into context; `run.py` stays blocked until the modeler re-pins.
 2. Inject `memory/brief.md`, `memory/state.md`, the last 10 ledger rows and `champion/champion.json` into context.
@@ -528,13 +534,9 @@ Any rule whose silent breakage would corrupt results is enforced in code. Everyt
 
 Every guard that lives in the repo can be edited by the agent, including `.claude/settings.json`, hook scripts and `manifest.json`. So the guards live where changing them needs the modeler's sudo password or holdout passphrase.
 
-**a. Managed settings (root-owned).** Hooks and deny rules go in `/Library/Application Support/ClaudeCode/managed-settings.json`, which takes precedence over project and user settings. It contains:
+**a. Project hooks (root-owned, this project only).** `sudo supermodel install --project PATH` (run by the strict freeze) copies the guard hooks into `/usr/local/share/supermodel/<project_id>/hooks/` and registers them, with deny rules for `Bash(sudo:*)`, edits under `.claude/**`, `eval/**`, `champion/**` and `experiments/ledger.tsv`, and reads of the sealed holdout, in the project's own `.claude/settings.json`, which it makes root-owned and read-only.
 
-- `allowManagedHooksOnly: true`, so project-level hooks can't replace the guards;
-- deny rules for `Bash(sudo:*)`, edits under `.claude/**`, `eval/**`, `champion/**` and `experiments/ledger.tsv`, and reads of `eval/splits/holdout.*`;
-- hooks that point at root-owned scripts in `/usr/local/share/supermodel/hooks/`.
-
-Check the exact key names and paths against the current Claude Code docs before building.
+Supermodel never writes Claude Code's machine-wide managed settings. Versions before 2026-11-29 did, with `allowManagedHooksOnly: true`, and that switched off every other project's hooks on the machine (standard-trust guards included). `sudo supermodel remove-machine-policy` takes those entries out; every `supermodel` command warns until it's gone. The cost: an agent that writes Claude Code's user settings (`~/.claude/settings.json`) could turn the project's hooks off. The guards block that write, but a determined script can get past pattern matching, so the hooks are guardrails and the pin is the protection: every run, crown and promote verifies it, whatever the hooks did.
 
 **b. Pin file (root-owned, mode 0444).** `sudo supermodel pin --reason "…"` writes `/usr/local/share/supermodel/<project_id>/pin.json` with sha256 hashes of:
 
@@ -543,7 +545,7 @@ Check the exact key names and paths against the current Claude Code docs before 
 - `runner/run.py`, `runner/ledger.py` and `runner/data.py`;
 - `champion/champion.json`.
 
-The managed SessionStart hook reports any mismatch. A managed PreToolUse hook blocks `runner/run.py` while any hash doesn't match. Each re-pin appends its reason to `decisions.md`.
+The SessionStart hook reports any mismatch. The PreToolUse hook blocks `runner/run.py` while any hash doesn't match, and `runner/run.py` itself refuses. Each re-pin appends its reason to `decisions.md`.
 
 **c. Root-owned eval folder.** `sudo supermodel pin` also runs `chown -R root eval/` and removes write permission, so the agent can't `chmod` it back.
 
@@ -555,9 +557,9 @@ The managed SessionStart hook reports any mismatch. A managed PreToolUse hook bl
 
 | Rule | Mechanism | If it's only a prompt |
 |---|---|---|
-| Guards can't be edited by the agent | Managed settings, root-owned hook scripts, deny on `.claude/**` | The agent removes a hook and every other guard falls |
-| No writes to `eval/` after freeze | Root ownership, managed deny rules, PreToolUse Bash hook | The agent "fixes" a split or the metric, and every comparison is quietly invalid |
-| Eval, split config, runner and champion unchanged | Pin file hashes, checked by managed hooks before every run | A drifted split or edited runner goes unnoticed |
+| Guards can't be edited by the agent | Root-owned hook scripts and `.claude/settings.json`, deny on `.claude/**`, guard on Claude Code's user settings | The agent removes a hook and every other guard falls |
+| No writes to `eval/` after freeze | Root ownership, deny rules, PreToolUse Bash hook | The agent "fixes" a split or the metric, and every comparison is quietly invalid |
+| Eval, split config, runner and champion unchanged | Pin file hashes, checked by the runner and the hooks before every run | A drifted split or edited runner goes unnoticed |
 | The split is defined by the modeler | No defaults; freeze needs a terminal and a typed confirmation | The agent picks a convenient split |
 | Preprocessing fit on training rows only | Steps live inside the model class; the runner calls `fit` per fold on training rows; `RecordingStep` test | Target leakage inflates every score |
 | Early stopping never sees validation rows | No `X_val` in the interface; inner splits inside `fit`; `RecordingEstimator` and `ValPeekingEstimator` tests | Iteration count is tuned on the scored rows and every OOF score is optimistic |
@@ -571,11 +573,10 @@ The managed SessionStart hook reports any mismatch. A managed PreToolUse hook bl
 
 The Bash hook catches accidents such as `sed -i` and `>` redirects, but it is pattern matching and can be bypassed by an interpreter. The pin file and root ownership are the real protection.
 
-### Managed settings (sketch)
+### Project settings (sketch, strict)
 
 ```json
 {
-  "allowManagedHooksOnly": true,
   "permissions": {
     "deny": [
       "Bash(sudo:*)",
@@ -587,17 +588,17 @@ The Bash hook catches accidents such as `sed -i` and `>` redirects, but it is pa
     ]
   },
   "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "/usr/local/share/supermodel/hooks/session_start.py" }] }],
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "/usr/local/share/supermodel/<project_id>/hooks/session_start.py" }] }],
     "PreToolUse": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/usr/local/share/supermodel/hooks/guard_bash.py" }] },
-      { "matcher": "Write|Edit", "hooks": [{ "type": "command", "command": "/usr/local/share/supermodel/hooks/guard_write.py" }] }
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/usr/local/share/supermodel/<project_id>/hooks/guard_bash.py" }] },
+      { "matcher": "Write|Edit|MultiEdit|NotebookEdit|Read", "hooks": [{ "type": "command", "command": "/usr/local/share/supermodel/<project_id>/hooks/guard_write.py" }] }
     ],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "/usr/local/share/supermodel/hooks/session_end.py" }] }]
+    "Stop": [{ "hooks": [{ "type": "command", "command": "/usr/local/share/supermodel/<project_id>/hooks/session_end.py" }] }]
   }
 }
 ```
 
-`guard_bash.py` exits with code 2 when a command writes to `eval/`, `champion/`, `.claude/` or `ledger.tsv`, or runs `runner/run.py` while the pin doesn't match. `guard_write.py` blocks `.py` files under `experiments/`. The agent may edit `supermodel.yaml`; the rule is to stay out of the way unless a change is risky. Once `eval/` is frozen, an Edit/Write that changes a pinned section's parsed value is not blocked but returned as `permissionDecision: "ask"`, so Claude Code asks the modeler to approve the override (a shell write to the frozen config always asks, since its effect can't be read in advance); the pin then fails until `sudo supermodel unfreeze` and `supermodel freeze`. Comment, `data`, `run` and `dependencies` edits pass without a prompt. Deny rules are path-specific, so these patterns need to be adjusted to the project's absolute path when installed.
+This is the project's `.claude/settings.json`, so its relative patterns are scoped to the project. `guard_bash.py` exits with code 2 when a command writes to `eval/`, `champion/`, `.claude/` or `ledger.tsv`, or runs `runner/run.py` while the pin doesn't match. `guard_write.py` blocks `.py` files under `experiments/`. The agent may edit `supermodel.yaml`; the rule is to stay out of the way unless a change is risky. Once `eval/` is frozen, an Edit/Write that changes a pinned section's parsed value is not blocked but returned as `permissionDecision: "ask"`, so Claude Code asks the modeler to approve the override (a shell write to the frozen config always asks, since its effect can't be read in advance); the pin then fails until `sudo supermodel unfreeze` and `supermodel freeze`. Comment, `data`, `run` and `dependencies` edits pass without a prompt.
 
 ## Commands, routing and folder instructions
 
@@ -659,7 +660,7 @@ new structure -> modeling/model_classes/. experiments/ holds config and results 
 Never compute metrics yourself; runner/run.py scores with eval/evaluate.py.
 Never pass validation rows to fit, including for early stopping.
 Before the modeler freezes, run `supermodel freeze` yourself: without a terminal it runs every freeze check and writes nothing, so fix what it reports first. Add `--accept-suggestions` only after the modeler confirms the suggested values in chat. The final `supermodel freeze` (holdout passphrase, sudo), pin, crown, promote and unfreeze are run by the modeler in their own terminal. Tell them the exact command.
-A result within metric_sd is inconclusive, not an improvement. Say so plainly.
+A run inside the noise band is within noise, not an improvement. Say so plainly.
 End sessions with /wrap-up.
 <routing table>
 ```
@@ -744,8 +745,8 @@ Supermodel counts as working when a synthetic end-to-end suite passes. The suite
 | `ConstantEstimator` | Predicts the training prior or mean | Scoring is right: AUC = 0.5, RMSE = std(y) within tolerance |
 | `OracleEstimator` | Predicts from the true signal | Row alignment is preserved end to end: score is near-perfect |
 | `ShuffledEstimator` | Returns correct predictions with a scrambled index | Output whose index doesn't match the input `row_id`s is rejected before scoring |
-| `BetterBy(δ)` | Oracle blended with noise to land at a set gap above a reference | Keep rule: marked keep when δ > k × sd |
-| `SeedOnlyChange` | Same as the parent except the seed | Keep rule: marked inconclusive, not keep |
+| `BetterBy(δ)` | Oracle blended with noise to land at a set gap above a reference | Marked better when δ is beyond the noise band |
+| `SeedOnlyChange` | Same as the parent except the seed | Marked within_noise, not better |
 | `CrashingEstimator` | Raises during fit on fold 3 | Status is crash, the ledger row is written, nothing else breaks |
 | `MalformedPredictor` | Probabilities outside [0, 1], missing rows, duplicate IDs | Validation turns these into a crash, never a score |
 | `RecordingStep` | Stateful step that records which row IDs reached fit | No validation or holdout row ever reaches fit |
@@ -771,7 +772,7 @@ Supermodel counts as working when a synthetic end-to-end suite passes. The suite
 - [ ] No group appears in both dev and holdout, or in more than one validation fold, for group policies.
 - [ ] `ConstantEstimator` scores match the analytic baseline within tolerance on every task type.
 - [ ] `OracleEstimator` scores near-perfect, and `ShuffledEstimator` is rejected.
-- [ ] Ledger statuses match expectations exactly: keep for `BetterBy`, inconclusive for `SeedOnlyChange`, crash for `CrashingEstimator`, `MalformedPredictor` and `SlowEstimator`.
+- [ ] Ledger statuses match expectations exactly: better for `BetterBy`, within_noise for `SeedOnlyChange`, crash for `CrashingEstimator`, `MalformedPredictor` and `SlowEstimator`.
 - [ ] `RecordingStep` shows zero validation or holdout rows reached fit, in every fold.
 - [ ] `RecordingEstimator` shows the early-stopping eval set never overlaps validation or holdout rows, in every fold.
 - [ ] `ValPeekingEstimator` scores at chance level.
@@ -797,8 +798,8 @@ The build runs in five phases, ordered so the eval contract, the trust anchor an
    - Done when freeze fails on a missing field; editing one byte of a split, the runner, a hook or `supermodel.yaml`'s pinned sections is detected; the agent is blocked from writing to `eval/`, `.claude/` and `champion/` through Edit, Write and Bash (tested with `sed -i`, `>` and `chmod`); and the agent can't read the holdout.
 3. **Model classes.** Write `ModelClass` in `modeling/base.py` with the X/meta contract, inner-split early stopping and `fit_fixed`; the three registries; the generic tabular family; sklearn and GBM estimator adapters; one baseline estimator per task type; common preprocessing steps; and `modeling/tests/` with the contract test.
    - Done when a saved model class reloads and gives identical predictions on raw rows, a new step or estimator can be added in one file and used from config without touching `runner/`, and `RecordingEstimator` shows no validation rows in any early-stopping eval set.
-4. **Runner and ledger.** Write `runner/train.py`, `predict.py`, `run.py`, `data.py` and `ledger.py`, then the keep rule and `/new-experiment`.
-   - Done when E001 and a variant run end to end, the leak-check tests pass, a within-noise variant gets marked inconclusive, and a run with a stale pin is blocked.
+4. **Runner and ledger.** Write `runner/train.py`, `predict.py`, `run.py`, `data.py` and `ledger.py`, then the noise band and `/new-experiment`.
+   - Done when E001 and a variant run end to end, the leak-check tests pass, a within-noise variant gets marked within_noise, and a run with a stale pin is blocked.
 5. **Champion, memory and routing.** Write `supermodel crown` and `supermodel promote`, the `champion/` folder and history, the Stop hook, `/status` and `/wrap-up`.
    - Done when the routing requests in the table work without naming a folder or command, a crowned champion can be promoted with one logged holdout read, and a third session can state the best, the champion and the next step without opening any other file.
 
@@ -808,8 +809,6 @@ Later, if v1 holds up: a TorchEstimator with GPU and checkpoint handling, plus a
 
 These were raised in review and are not yet resolved in this revision:
 
-- **Keep rule noise estimate.** Fold std is a weak noise measure; the standard deviation of paired per-fold deltas is better. Also decide whose sd `metric_sd` refers to, and add a minimum noise floor for deterministic models whose sd is 0.
-- **Keep rule ratchet.** "Simpler and within noise" keeps can each be slightly worse, so the best can drift down over several experiments. Consider comparing against the highest-scoring keep rather than the latest.
 - **Overfitting the CV score.** Many manual experiments on frozen folds slowly overfit them. Consider logging the experiment count with each new best.
 - **Stop hook timing.** The Stop hook fires after every assistant turn, not at session end, so the wrap-up reminder would fire constantly. A staleness check at SessionStart (ledger rows newer than `state.md`) may work better.
 - **Target transforms and weights.** `log(y)` transforms, sample weights and class weights don't fit the step contract, which only transforms X. They need a home in the model class.

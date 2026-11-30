@@ -12,7 +12,7 @@ A repo scaffold plus engine (`uv tool install supermodel-ml --with-executables-f
 ## Install (once per machine, by the modeler)
 1. `uv tool install supermodel-ml --with-executables-from marimo` (Python ≥ 3.10; from a clone: `uv tool install --editable /path/to/supermodel --with-executables-from marimo`).
 2. The first `supermodel init` installs `/init-project` into `~/.claude/commands/` when it is missing (source: `supermodel/user_commands/init-project.md`).
-3. In a new project, after `/init-project`: `sudo supermodel install --project "$PWD"` writes the managed settings (`allowManagedHooksOnly`, deny rules) and root-owned hooks.
+3. In a new project, after `/init-project`: strict projects only: `sudo supermodel install --project "$PWD"` writes root-owned hooks next to the project's pin and registers them in the project's own `.claude/settings.json` (root-owned). Nothing is installed machine-wide.
 
 ## No project yet: `/init-project`, then `/setup`
 Setup is two steps and never an interview.
@@ -29,7 +29,7 @@ The project's own `CLAUDE.md` holds the rules and the routing table; per-folder 
 - Edit `supermodel.yaml` when the modeler asks. Low-risk edits just happen and get reported; evaluation-design values the modeler didn't dictate need a yes first. After freeze, a change to a pinned section (task, split, holdout, metric, keep_rule, promote, evaluation, kind) is an override that the guard sends to Claude Code's permission prompt for the modeler to approve; runs stay blocked until `sudo supermodel unfreeze` and `supermodel freeze`. Never edit `eval/`, `champion/`, `experiments/ledger.tsv`, or `results.json`.
 - Supervised: new preprocessing → `modeling/steps/`, algorithms → `modeling/estimators/`, structure → `modeling/model_classes/`, each registered and tested (`python -m pytest modeling/tests -q`). Custom: new methods go in `modeling/methods/`. Experiments are config only.
 - EDA notebooks are marimo `.py` files: `supermodel eda "<question>"` writes one and renders `eda/<name>.html` for the modeler to open in a browser; `supermodel eda --render eda/<name>.py` refreshes it after edits.
-- Run with `supermodel run E###`. Within `metric_sd` is inconclusive — say so.
+- Run with `supermodel run E###`. Inside the run card's noise band is within noise, not an improvement — say so.
 - Trust modes (`trust:` in supermodel.yaml). **standard** (default for new projects, any OS): no sudo, chown or passphrase; when the modeler says "freeze" (or crown, promote, unfreeze) the agent runs it and Claude Code asks the modeler to approve; the pin and the holdout key live in `~/.supermodel` (the guards keep the agent out of the keys), the guard hooks in the project's `.claude/settings.json`. Catches mistakes and leakage, not an agent set on cheating. **strict** (projects without `trust:`): root-owned pin, managed hooks and settings via sudo, modeler-only commands in their own terminal (`supermodel freeze`, `sudo supermodel pin --reason "..."`, `supermodel crown E### --reason "..."`, `supermodel promote`, `sudo supermodel unfreeze --reason "..."`, `sudo supermodel install --project "$PWD"`), holdout passphrase; the agent runs `supermodel freeze --check`.
 
 ## Self-test

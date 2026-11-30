@@ -35,9 +35,9 @@ def test_full_flow_completed(p, dataset):
 
 
 def test_ledger_statuses_match_expectations(p, dataset):
-    expect = {"baseline": "keep", "better_by": "keep", "seed_only": "inconclusive", "crashing": "crash",
+    expect = {"baseline": "first", "better_by": "better", "seed_only": "within_noise", "crashing": "crash",
               "malformed_values": "crash", "malformed_missing": "crash", "malformed_duplicates": "crash",
-              "shuffled": "crash", "leaky_step": "crash", "oracle": "keep", "constant": "discard"}
+              "shuffled": "crash", "leaky_step": "crash", "oracle": "better", "constant": "worse"}
     if dataset == "synth_classification":
         expect["slow"] = "crash"
     got = {role: p.row(role)["status"] for role in expect}
@@ -46,12 +46,12 @@ def test_ledger_statuses_match_expectations(p, dataset):
         assert "timeout" in p.results("slow")["error"]
 
 
-def test_keep_beyond_noise_band(p, dataset):
-    r = p.row("better_by")
-    assert float(r["delta_vs_best"]) > 1.0 * float(r["metric_sd"])
-    s = p.row("seed_only")
-    assert abs(float(s["delta_vs_best"])) <= max(float(s["metric_sd"]), 1e-4)
-    assert p.results("seed_only")["paired_vs_best"]["against"] == p.ids["better_by"]
+def test_better_beyond_noise_band(p, dataset):
+    r = p.results("better_by")
+    assert r["noise"]["method"] == "paired" and float(r["delta_vs_best"]) > r["noise"]["band"]
+    s = p.results("seed_only")
+    assert s["noise"]["method"] == "paired" and abs(float(s["delta_vs_best"])) <= s["noise"]["band"]
+    assert s["paired_vs_best"]["against"] == s["noise"]["against"] == p.ids["better_by"]
 
 
 def _analytic_constant(p):
@@ -201,7 +201,7 @@ def test_promote_only_champion_and_reads_logged(p, dataset):
 
 
 def test_crown_refuses_non_candidate(p, dataset):
-    rc, out = p.crown(p.ids["seed_only"], "inconclusive run")
+    rc, out = p.crown(p.ids["crashing"], "crashed run")
     assert rc == 2 and "not a candidate" in out
 
 

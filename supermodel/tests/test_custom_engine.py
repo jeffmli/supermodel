@@ -148,7 +148,7 @@ def _run_and_crown(p: Project, config: dict = GOOD_METHOD) -> str:
     eid = p.new_experiment("baseline", "weighted split by last year's shares", config=config)
     r = p.run(eid)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert p.row("baseline")["status"] == "keep"
+    assert p.row("baseline")["status"] == "first"
     rc, out = p.crown(eid, "first method")
     assert rc == 0, out
     return eid

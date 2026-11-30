@@ -22,10 +22,33 @@ WRITE_VERBS = {"cp", "mv", "rm", "chmod", "chown", "chgrp", "touch", "truncate",
 INPLACE = re.compile(r"\b(sed|perl|ruby)\s+(-\w*\s+)*-\w*i")
 MODELER_ONLY = re.compile(r"\bsupermodel\s+(pin|crown|promote|unfreeze|install)\b")
 AGENT_FREEZE = re.compile(r"\bsupermodel\s+freeze\b")
-ENV_OVERRIDE = re.compile(r"\bSUPERMODEL_[A-Z_]+\s*=")
+# Setting a SUPERMODEL_* variable is blocked (several relocate the trust anchor: PIN_ROOT, USER_ROOT, HOOKS_DIR,
+# MANAGED_SETTINGS, TEST_MODE), except these, which only change what the test suite does. An allowlist, so a
+# new anchor variable is blocked by default.
+SAFE_ENV = ("UPDATE_SNAPSHOTS",)
+ENV_OVERRIDE = re.compile(r"\bSUPERMODEL_(?!(?:" + "|".join(SAFE_ENV) + r")\s*=)[A-Z_]+\s*=")
 HOLDOUT = re.compile(r"holdout\.(X|y)\.age|holdout\.tar\.age|cases/holdout|holdout\.\*|holdout\.[\[{?]"
                      r"|champion/+holdout_")
 SEGMENT_SPLIT = re.compile(r"\s*(?:;|&&|\|\||\||\n)\s*")
+RUNNER_REF = re.compile(r"(^|[\s/])runner/run\.py\b|-m\s+runner\.run\b")
+# Commands that only read files: naming runner/run.py in one of these (`cat`, `sed -n`, `git diff`) is
+# not a run, so the pin check doesn't apply. An in-place sed is caught by the write checks instead.
+READ_ONLY_VERBS = {"cat", "head", "tail", "less", "more", "bat", "grep", "egrep", "rg", "ag", "awk", "sed", "wc",
+                   "diff", "ls", "file", "stat", "git", "nl", "sha256sum", "shasum", "md5", "md5sum", "open",
+                   "code", "view", "find", "echo", "printf"}
+
+
+def runs_runner(command: str) -> bool:
+    """True when some segment of the command executes the runner, not just names it."""
+    for seg in SEGMENT_SPLIT.split(command):
+        if not RUNNER_REF.search(seg):
+            continue
+        words = [w for w in _tokens(seg) if not re.match(r"^\w+=", w)]  # skip FOO=bar prefixes
+        verb = os.path.basename(words[0]) if words else ""
+        if verb in READ_ONLY_VERBS and not (verb == "sed" and INPLACE.search(seg)):
+            continue
+        return True
+    return False
 
 
 HOLDOUT_REASON = "the holdout is read only by `supermodel promote`"
@@ -136,11 +159,16 @@ def protected_reason(p: Path, root: Path, frozen: bool) -> str | None:
             return f"{p.name} is written only by runner/run.py"
         if "artifacts" in p.parts:
             return "artifacts are written only by runner/run.py"
-    for base in (paths.hooks_dir(), paths.pin_root(root), paths.user_root()):
+    for base in (paths.hooks_dir(root), paths.pin_root(root), paths.user_root()):
         if _under(p, base):
             return "the trust anchor (hooks, pin files, holdout keys) is not editable by the agent"
     if p == paths.managed_settings_path().resolve(strict=False):
         return "managed settings are not editable"
+    from supermodel import install
+    user_settings = install.claude_commands_dir().parent
+    if p.parent == user_settings.resolve(strict=False) and p.name.startswith("settings"):
+        # the project's hooks are registered in its own settings; user settings could switch them off
+        return "Claude Code's user settings can turn off this project's guards; the modeler edits them"
     return None
 
 
@@ -201,21 +229,25 @@ def check_config_edit(tool: str, tool_input: dict, p: Path, root: Path) -> None:
     changed = changed_pinned_sections(current, proposed)
     if changed:
         raise Ask(f"OVERRIDE of the frozen evaluation: this edit changes pinned section(s) {', '.join(changed)} "
-                  "of supermodel.yaml. Runs stay blocked until the modeler runs "
-                  "`sudo supermodel unfreeze --reason \"...\"` and then `supermodel freeze`. "
+                  "of supermodel.yaml. Runs stay blocked until it is unfrozen ("
+                  + ("`supermodel unfreeze --reason \"...\"`, with your approval" if paths.standard(root)
+                     else "the modeler runs `sudo supermodel unfreeze --reason \"...\"`")
+                  + ") and frozen again with `supermodel freeze`. "
                   "Approve only if you asked for this change.")
 
 
 # ------------------------------------------------------------------ bash
 def check_bash(command: str, cwd: Path) -> None:
     root = paths.find_project_root(cwd)
+    # These two hold anywhere, so a shell started outside the project (or in a nested repo,
+    # where the project root isn't found) can't relocate the trust anchor or reach the keys.
     if ENV_OVERRIDE.search(command):
         raise Block("setting SUPERMODEL_* variables is not allowed: they relocate the trust anchor")
+    if KEYS.search(command) or str(paths.keys_dir()) in os.path.expanduser(command):
+        raise Block(KEYS_REASON)
     if root is None:
         return
     frozen = _is_frozen(root)
-    if KEYS.search(command) or str(paths.keys_dir()) in os.path.expanduser(command):
-        raise Block(KEYS_REASON)
     standard = paths.standard(root)
     asks = []  # approval prompts wait until every hard block has been checked
     m = MODELER_ONLY.search(command)
@@ -244,11 +276,11 @@ def check_bash(command: str, cwd: Path) -> None:
     elif AGENT_FREEZE.search(command) and "--accept-suggestions" in command:
         asks.append("the agent wants to accept every `# suggested:` value in supermodel.yaml and run the freeze checks. "
                     "Approve only if you confirmed those values.")
-    if re.search(r"(^|[\s/])runner/run\.py\b", command) or re.search(r"-m\s+runner\.run\b", command):
+    if runs_runner(command):
         from supermodel import integrity
         problems = integrity.verify(root)
         if problems:
-            raise Block("runs are blocked until the modeler re-pins (`sudo supermodel pin --reason ...`):\n  "
+            raise Block(f"runs are blocked until the pin matches again ({repin_hint(root)}):\n  "
                         + "\n  ".join(problems[:10]))
     if asks:
         raise Ask(" | ".join(dict.fromkeys(asks)))
@@ -330,6 +362,34 @@ def check_file_tool(tool: str, tool_input: dict, cwd: Path) -> None:
 
 
 # ------------------------------------------------------------------ session hooks
+def repin_hint(root: Path) -> str:
+    """Who re-pins, and how: the agent (with the modeler's approval) in standard trust, the modeler with sudo
+    in strict."""
+    if paths.standard(root):
+        return "if the change was intended, `supermodel pin --reason ...` after the modeler approves it"
+    return "the modeler runs `sudo supermodel pin --reason ...` in their terminal"
+
+
+def _champion_line(cj: Path) -> str:
+    try:
+        c = json.loads(cj.read_text())
+    except (OSError, ValueError):
+        return "## Champion\n(champion/champion.json is unreadable)"
+    cv = c.get("cv_metric") or {}
+    sd = cv.get("sd", cv.get("std"))
+    bits = [f"{c.get('experiment', '?')}", f"CV {cv.get('name', '')} {cv.get('mean')}".replace("  ", " ")
+            + (f" ± {sd}" if sd is not None else ""),
+            f"eval v{c.get('eval_version')}", f"crowned {str(c.get('crowned_at') or '?')[:10]}"]
+    if c.get("stale"):
+        bits.append("STALE (scored on an older eval version)")
+    hr = c.get("holdout_result") or {}
+    if hr.get("value") is not None:
+        bits.append(f"holdout {hr['value']} ({c.get('holdout_reads', 0)} read(s))")
+    else:
+        bits.append("not promoted")
+    return "## Champion\n" + " · ".join(bits) + " (full record: champion/champion.json)"
+
+
 def session_context(cwd: Path) -> str | None:
     root = paths.find_project_root(cwd)
     if root is None:
@@ -339,11 +399,12 @@ def session_context(cwd: Path) -> str | None:
     if _is_frozen(root):
         problems = integrity.verify(root)
         if problems:
-            parts.append("WARNING: pin/manifest mismatch. runner/run.py is blocked until the modeler re-pins:\n- "
-                         + "\n- ".join(problems[:15]))
+            parts.append(f"WARNING: pin/manifest mismatch. Runs are blocked until it matches again ({repin_hint(root)}):"
+                         "\n- " + "\n- ".join(problems[:15]))
     else:
-        parts.append("eval/ is not frozen yet: split, holdout and metric need the modeler's confirmation, "
-                     "then `supermodel freeze` and `sudo supermodel pin` in their terminal.")
+        how = ("when they say so, run `supermodel freeze` (they approve it in Claude Code)" if paths.standard(root)
+               else "then they run `supermodel freeze` in their own terminal")
+        parts.append("eval/ is not frozen yet: split, holdout and metric need the modeler's confirmation; " + how + ".")
     if memory.state_is_stale(root):
         parts.append("NOTE: the ledger has rows newer than memory/state.md: last session skipped /wrap-up. "
                      "Refresh state.md from the ledger before planning.")
@@ -358,7 +419,7 @@ def session_context(cwd: Path) -> str | None:
         parts.append("## Last 10 ledger rows\n" + "\n".join(lines))
     cj = root / "champion" / "champion.json"
     if cj.exists():
-        parts.append("## champion/champion.json\n" + cj.read_text().strip())
+        parts.append(_champion_line(cj))
     memory.ensure_session_log(root)
     return "\n\n".join(parts)
 

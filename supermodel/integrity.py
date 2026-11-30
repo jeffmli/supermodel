@@ -8,7 +8,7 @@ The pin file (root-owned, 0444, outside the repo) holds sha256 hashes of:
     other file, so a runner/kind/ package or a runner/ledger.*.so that would shadow a
     pinned module on import is a mismatch
   * champion/champion.json
-  * the installed guard hook scripts
+  * a strict project's root-owned guard hook scripts (standard projects: none)
 """
 from __future__ import annotations
 
@@ -64,8 +64,15 @@ def eval_files(root: Path) -> list[Path]:
     return sorted(p for p in ev.rglob("*") if p.is_file() and not (set(p.relative_to(root).parts) & IGNORED_PARTS))
 
 
-def hook_files() -> list[Path]:
-    d = paths.hooks_dir()
+def hook_files(root: Path) -> list[Path]:
+    """A strict project's root-owned guard hooks. Standard projects run the package's own hooks,
+    which aren't part of their pin. A strict project installed before hooks moved next to its pin
+    still verifies against the old shared copy until `sudo supermodel install` moves them."""
+    if paths.standard(root):
+        return []
+    d = paths.hooks_dir(root)
+    if not d.exists() and not os.environ.get("SUPERMODEL_HOOKS_DIR") and paths.LEGACY_HOOKS_DIR.exists():
+        d = paths.LEGACY_HOOKS_DIR
     return sorted(d.glob("*.py")) if d.exists() else []
 
 
@@ -130,7 +137,7 @@ def compute_hashes(root: Path, pinned: dict | None = None) -> dict:
     champ = root / "champion" / "champion.json"
     h["files"]["champion/champion.json"] = sha256_file(champ) if champ.exists() else "absent"
     h["config_sections"] = C.section_hashes(C.parse(C.read_text(root)))
-    for p in hook_files():
+    for p in hook_files(root):
         h["hooks"][p.name] = sha256_file(p)
     return h
 
@@ -175,10 +182,14 @@ def verify(root: Path) -> list[str]:
     except C.ConfigError as exc:
         return problems + [str(exc)]
     if not pp.exists():
-        return problems + [f"not pinned: {pp} does not exist (run `sudo supermodel pin --reason ...`)"]
+        cmd = "supermodel pin --reason ..." if paths.standard(root) else "sudo supermodel pin --reason ..."
+        return problems + [f"not pinned: {pp} does not exist (run `{cmd}`)"]
     pinned = json.loads(pp.read_text()).get("hashes", {})
     try:
         current = compute_hashes(root, pinned)
     except C.ConfigError as exc:
         return problems + [str(exc)]
+    if paths.standard(root):  # older standard pins could list a strict install's shared hooks: not theirs
+        pinned = {g: v for g, v in pinned.items() if g != "hooks"}
+        current = {g: v for g, v in current.items() if g != "hooks"}
     return problems + diff_hashes(pinned, current)

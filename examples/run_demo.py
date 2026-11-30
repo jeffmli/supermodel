@@ -126,8 +126,9 @@ def run_demo(name: str, out: Path) -> Path:
         ids.append(eid)
         r = p.run(eid)
         say("  " + (r.stdout.strip() or r.stderr.strip().splitlines()[-1]).replace("\n", "\n  "))
-    # a seed-only rerun of the best: should be inconclusive, not an improvement
-    best = [r for r in p.ledger() if r["status"] == "keep"][-1]["id"]
+    # a seed-only rerun of the best: should be within noise, not an improvement
+    from supermodel import memory
+    best = memory.facts(root)["best"]["id"]  # the highest-scoring run, as `supermodel status` reports it
     eid = p.new_experiment("seed", f"{best} again with seed 7 (noise check)", parent=best, changes={"seed": 7})
     say("  " + p.run(eid).stdout.strip())
 

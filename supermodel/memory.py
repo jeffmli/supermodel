@@ -30,11 +30,25 @@ def champion(root: Path) -> dict | None:
     return json.loads(p.read_text()) if p.exists() else None
 
 
-def best_row(rows: list[dict], version) -> dict | None:
-    for r in reversed(rows):
-        if r["status"] == "keep" and str(r["eval_version"]) == str(version):
-            return r
-    return None
+def _score(r: dict) -> float | None:
+    try:
+        v = float(r.get("metric"))
+    except (TypeError, ValueError):
+        return None
+    return None if v != v else v
+
+
+def best_row(rows: list[dict], version, direction: str = "higher") -> dict | None:
+    """The best-scoring scored run on this eval version (earliest on a tie), whatever its status
+    label, so ledgers from older runners (keep / discard / inconclusive) read the same way."""
+    best = None
+    for r in rows:
+        v = _score(r)
+        if r.get("status") == "crash" or v is None or str(r.get("eval_version")) != str(version):
+            continue
+        if best is None or ((v > _score(best)) if direction == "higher" else (v < _score(best))):
+            best = r
+    return best
 
 
 def backtests(root: Path) -> list[dict]:
@@ -114,7 +128,11 @@ def facts(root: Path) -> dict:
     m = manifest(root)
     rows = ledger_rows(root)
     version = m["eval_version"] if m else None
-    best = best_row(rows, version) if m else None
+    try:
+        direction = C.direction(cfg)
+    except Exception:  # noqa: BLE001 - an incomplete config still renders
+        direction = "higher"
+    best = best_row(rows, version, direction) if m else None
     ch = champion(root)
     baseline = next((r for r in rows if str(r["eval_version"]) == str(version)), None)
     return {"cfg": cfg, "manifest": m, "rows": rows, "version": version, "best": best,

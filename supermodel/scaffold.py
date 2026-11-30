@@ -66,6 +66,34 @@ class ConfigureRefused(RuntimeError):
     pass
 
 
+class InitRefused(ValueError):
+    pass
+
+
+CONTAINER_DIRS = ("Desktop", "Documents", "Downloads", "Developer", "Projects", "projects", "code", "src", "repos",
+                  "git", "dev", "work")
+
+
+def check_init_location(root: Path) -> None:
+    """Refuse to turn a folder that holds other work (home, Desktop, a folder of repos) into a project.
+    The project's guards cover every folder under it, so a stray project there would govern unrelated repos."""
+    root = Path(root).resolve()
+    home = Path.home().resolve()
+    hint = "Create the project in its own folder instead: `supermodel init my-project`."
+    if root == Path(root.anchor) or root == home or home.is_relative_to(root):
+        raise InitRefused(f"{root} is your home folder or above it, not a project folder. {hint}")
+    if root.parent == home and root.name in CONTAINER_DIRS:
+        raise InitRefused(f"{root} is a folder for many things, not a project folder. {hint}")
+    try:
+        repos = sorted(c.name for c in root.iterdir() if c.is_dir() and (c / ".git").exists())
+    except OSError:
+        repos = []
+    if repos:
+        shown = ", ".join(repos[:5]) + (", ..." if len(repos) > 5 else "")
+        raise InitRefused(f"{root} contains other git repositories ({shown}), so it looks like a folder of projects. "
+                          + hint)
+
+
 def _dump_section(name: str, value: dict, reason: str | None) -> str:
     body = yaml.safe_dump({name: value}, sort_keys=False, default_flow_style=None).rstrip().splitlines()
     if reason:
@@ -112,6 +140,7 @@ def init_blank(root: Path, *, project_id: str | None = None, git_init: bool = Tr
     root = Path(root).resolve()
     if (root / "supermodel.yaml").exists():
         raise AlreadyInitialized("This folder already has a Supermodel project. Use /brief to update the brief.")
+    check_init_location(root)
     pid = project_id or f"{root.name.lower().replace(' ', '-')[:30]}-{uuid.uuid4().hex[:8]}"
     copy_core(root)
     (root / "data").mkdir(exist_ok=True)  # gitignored: raw data or a pointer to it
@@ -253,6 +282,7 @@ def init_project(root: Path, *, kind: str | None = None, project_id: str | None 
     root = Path(root).resolve()
     if (root / "supermodel.yaml").exists():
         raise AlreadyInitialized("This folder already has a Supermodel project. Use /brief to update the brief.")
+    check_init_location(root)
     opts = {k: v for k, v in opts.items() if v is not None}
     if kind is None:  # infer from the flags; --data alone means supervised, as before kinds existed
         if any(k in opts for k in _CUSTOM_OPTS) and not any(k in opts for k in _SUPERVISED_OPTS[1:]):

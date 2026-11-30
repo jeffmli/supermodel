@@ -268,6 +268,93 @@ def render(path: Path, timeout: int = 300) -> Path:
     return html
 
 
+def _html_text(fragment: str) -> str:
+    import html as H
+    import re
+    t = re.sub(r"<(script|style)\b.*?</\1>", " ", fragment, flags=re.S | re.I)
+    t = re.sub(r"<br\s*/?>|</(p|div|li|h\d|tr|span class=\"paragraph\")>", "\n", t, flags=re.I)
+    t = H.unescape(re.sub(r"<[^>]+>", " ", t))
+    return "\n".join(" ".join(line.split()) for line in t.splitlines() if line.strip())
+
+
+def _table_text(fragment: str, n_rows: int = 5) -> str | None:
+    """A marimo table's rows (its data-data attribute holds them as JSON)."""
+    import html as H
+    import re
+    m = re.search(r"data-data='([^']*)'", fragment)
+    if not m:
+        return None
+    try:
+        raw = json.loads(H.unescape(m.group(1)))
+        rows = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return None
+    if not isinstance(rows, list) or not rows:
+        return "table: 0 rows"
+    try:
+        frame = pd.DataFrame(rows)
+    except ValueError:
+        return f"table: {len(rows)} rows"
+    shown = frame.head(n_rows).to_string(index=False, max_colwidth=24)
+    return f"table: {len(frame)} rows x {frame.shape[1]} columns" + (", first rows:" if len(frame) else "") + "\n" + shown
+
+
+def _output_text(mime: str, value) -> str:
+    import re
+    v = value if isinstance(value, str) else json.dumps(value)
+    if mime.startswith("image/"):
+        return "[image]"
+    if mime in ("text/html", "text/markdown"):
+        charts = re.findall(r"<svg\b", v, flags=re.I) + re.findall(r"<img\b", v, flags=re.I)
+        table = _table_text(v) if "marimo-table" in v or "marimo-dataframe" in v else None
+        text = _html_text(re.sub(r"<svg\b.*?</svg>", " [chart] ", v, flags=re.S | re.I))
+        if table:
+            return table
+        if charts and not text.replace("[chart]", "").strip():
+            return f"[{len(charts)} chart(s)]"
+        return text
+    if mime == "application/json":
+        return "" if v in ("[]", "{}", "null") else v
+    return v
+
+
+def summarize_html(html_path: Path, per_cell: int = 600, limit: int = 6000) -> str:
+    """What each cell printed and displayed, as text, read from the static export (no re-run): its stdout
+    and stderr, markdown and HTML as plain text, tables as a row count plus the first rows, charts as
+    [chart] with their titles. Lets the agent check a render without opening the page or its images."""
+    import re
+    try:
+        h = Path(html_path).read_text()
+        m = re.search(r'"session"\s*:\s*', h)
+        session, _ = json.JSONDecoder().raw_decode(h[m.end():]) if m else ({}, 0)
+    except (OSError, ValueError):
+        return ""
+    out, n = [], 0
+    for cell in session.get("cells") or []:
+        n += 1
+        bits = []
+        for c in cell.get("console") or []:
+            t = str(c.get("text") or "").strip()
+            if t:
+                bits.append(("stderr: " if c.get("name") == "stderr" else "") + t)
+        for o in cell.get("outputs") or []:
+            if o.get("type") == "error":
+                bits.append(f"ERROR: {o.get('ename') or ''} {o.get('evalue') or ''}".strip())
+            for mime, value in (o.get("data") or {}).items():
+                t = _output_text(mime, value).strip()
+                if t:
+                    bits.append(t)
+        if bits:
+            text = "\n".join(bits)
+            if len(text) > per_cell:
+                text = text[:per_cell].rstrip() + " ..."
+            out.append(f"[cell {n}]\n" + text)
+    body = "\n".join(out)
+    if len(body) > limit:
+        body = body[:limit].rstrip() + f"\n... (cut; open {Path(html_path).name} for the rest)"
+    return body
+
+
 def run_notebook(path: Path, timeout: int = 300) -> str:
     """Run the notebook as a script and return what it printed. A failing cell raises."""
     r = subprocess.run([sys.executable, str(Path(path).resolve())], capture_output=True, text=True, timeout=timeout)

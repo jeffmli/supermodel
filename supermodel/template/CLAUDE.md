@@ -1,8 +1,9 @@
 # Supermodel project
-For new model requests, follow the model-development checklist in AGENTS.md: log the hypothesis, dataset and evaluation design in an E### experiment first, register the implementation under modeling/, then run that experiment through the runner and link its evidence.
+For new model requests: log the hypothesis, dataset and evaluation design in an E### experiment first, register the implementation under modeling/, then run that experiment through the runner and link its evidence.
 For a backtest, use `supermodel backtest`. Follow the project's backtest command guide when present. Apply the modeler's request, otherwise reuse the latest strategy or infer the first one from project configuration. No pin is needed for a development backtest.
-Read and follow `DATA_ACCESS.md` before opening data or delegating analysis.
-EDA worth keeping goes in eda/ through `supermodel eda "<question>"` (/eda). Quick one-off checks (a count, dtypes, a value range) can run inline; anything with a plot or worth rereading becomes a notebook.
+Data: before freeze, only `supermodel profile` (schema); after freeze, dev rows only (`eval/splits/dev.parquet`; `supermodel look` loads them).
+Never open or reconstruct the holdout, its labels or predictions (no source-vs-dev diffs, backups or git history), in any tool or subagent. Seen private rows by accident? Stop and tell the modeler without repeating values.
+Quick questions (a count, a rate, a value range, a groupby): `supermodel look "<question>" --code '<pandas on df>'`, one command, dev data only. Anything with a plot or worth rereading: `supermodel eda "<question>"` (/eda), which prints a text summary of every cell; no need to open the page.
 Models start from the templates: reuse registered components by config; new code copies the nearest template in modeling/ into a newly registered, tested component.
 Plans go in docs/plans/, notes to remember across sessions in docs/notes/ (see docs/CLAUDE.md).
 Throwaway scripts and custom workspace helpers go in utils/ (see utils/CLAUDE.md); notebooks and models may import them.
@@ -14,5 +15,5 @@ Edit supermodel.yaml whenever the modeler asks. Low-risk edits (comments, data, 
 Route requests with the routing table of the project's kind. Don't ask the user which folder or command to use.
 Never compute metrics yourself; the runner scores experiments.
 Freeze, crown, promote and unfreeze depend on `trust:` in supermodel.yaml. `trust: standard`: when the modeler says to ("freeze", "crown E014", "promote"), run it yourself (`supermodel freeze [--accept-suggestions]`, `supermodel crown E### --reason "..."`, `supermodel promote`, `supermodel unfreeze --reason "..."`); Claude Code asks them to approve each one, no sudo or passphrase. Add `--accept-suggestions` only after the modeler confirms the suggested values in chat. `trust: strict` (or no `trust:` key): run `supermodel freeze --check` yourself and fix what it reports; the final freeze, pin, crown, promote and unfreeze are the modeler's, in their own terminal; tell them the exact command. Either way `supermodel freeze --check` runs every check and writes nothing.
-A result within metric_sd is inconclusive, not an improvement. Say so plainly.
+A run inside the noise band (shown on the run card, from the fold-by-fold differences against the best run) is within noise, not an improvement. Say so plainly.
 End sessions with /wrap-up.

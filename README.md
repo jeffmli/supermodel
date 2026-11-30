@@ -81,7 +81,7 @@ utils/               throwaway scripts
 | Split, metric or holdout changing under you | `supermodel freeze` builds the splits and hashes `eval/` into a manifest. Every run verifies the pin. After freeze, changing a pinned section blocks runs until the evaluation is unfrozen, which bumps `eval_version`. |
 | Agent-reported scores | Only the runner writes `experiments/ledger.tsv` and `results.json`. |
 | Holdout peeking | The holdout is encrypted at freeze. Only `supermodel promote` decrypts it, scores the crowned champion and records the read. |
-| "Is +0.002 real?" | Each result is compared against `metric_sd`. A gain inside the noise band is reported as inconclusive, not as an improvement. |
+| "Is +0.002 real?" | Each run is compared fold by fold (or case by case) with the best run so far, and the 95% interval of those differences is the noise band. A gain inside it is reported as within noise, not as an improvement. |
 | Setup questionnaires | No interview. Give a sentence, a doc or a data path. The agent infers the configuration, marks each guess `# suggested:`, and freeze refuses until you've accepted each one. |
 
 ## Why it's useful for ML practitioners
@@ -148,7 +148,7 @@ Each project gets its own `.venv`, created by `supermodel init`, with the same s
 
 Everything that protects results lives in the workspace and the CLI, so any agent that can run shell commands can drive a project:
 
-- **Any harness.** The frozen evaluation, pin checks, encrypted holdout, runner-written ledger, keep rule and noise band are all enforced by `supermodel` itself. Each project has an `AGENTS.md` (startup, setup workflow, model-development checklist) and a `CLAUDE.md` in every folder describing that folder's contract.
+- **Any harness.** The frozen evaluation, pin checks, encrypted holdout, runner-written ledger and noise band are all enforced by `supermodel` itself. Each project has an `AGENTS.md` (startup, setup workflow, model-development checklist) and a `CLAUDE.md` in every folder describing that folder's contract.
 - **Claude Code** adds guard hooks that block edits to `eval/`, `champion/` and the ledger, permission prompts for freeze, crown, promote and unfreeze, session-start context injection, and slash commands (`/init-project`, `/setup`, `/eda`, `/new-experiment`, `/status`, `/wrap-up`). [`SKILL.md`](SKILL.md) describes how Claude uses the workspace.
 
 The examples below use Claude Code. With another harness, start the agent in the project folder and describe what you want to build.
@@ -179,7 +179,8 @@ Then work through it in conversation:
 
 | You say | What happens |
 |---|---|
-| "look at the class balance" | `supermodel eda "<question>"` writes a marimo notebook and renders `eda/<name>.html` |
+| "what's the churn rate by plan?" | `supermodel look "<question>" --code '...'` runs a pandas snippet on dev rows and prints the answer |
+| "look at the class balance" | `supermodel eda "<question>"` writes a marimo notebook, renders `eda/<name>.html` and prints a text summary of each cell |
 | "try LightGBM with target encoding" | A new E### with its hypothesis; the step and estimator are registered in `modeling/`, then run |
 | "run a backtest with 3 folds" | `supermodel backtest`, an unofficial development check (works before freeze) |
 | "what's our best model?" | `supermodel status`: best run vs champion, recent runs, next steps |
@@ -196,7 +197,7 @@ Then work through it in conversation:
 Set with `trust:` in `supermodel.yaml`, or `supermodel init --trust strict`.
 
 - **standard** (default for new projects): no sudo, chmod or passphrase, and it works the same on macOS, Linux and Windows. Guard hooks live in the project's `.claude/settings.json`. The pin and a generated holdout key live in `~/.supermodel`, and the guards keep the agent out of them. Claude runs freeze, crown, promote and unfreeze after you approve each one in Claude Code. This catches mistakes and leakage. It does not stop an agent set on cheating, since a script could reach the key.
-- **strict** (also any project without a `trust:` key): root-owned hooks, pin and managed settings (`sudo supermodel install --project "$PWD"`). The modeler-only commands must run in your own terminal, and the holdout is encrypted with a passphrase you type. `supermodel freeze` shows each suggestion to accept or edit, freezes, asks for the passphrase, then asks for sudo once to install the guards and pin.
+- **strict** (also any project without a `trust:` key): root-owned pin and guard hooks for this project only, registered in its own root-owned `.claude/settings.json` (`sudo supermodel install --project "$PWD"`). Nothing is installed machine-wide; another project or Claude Code session never sees them. A strict install from before this change put a machine-wide Claude Code policy in place, which switches off every project's own hooks: remove it with `sudo supermodel remove-machine-policy` (every `supermodel` command warns while it's there). The modeler-only commands must run in your own terminal, and the holdout is encrypted with a passphrase you type. `supermodel freeze` shows each suggestion to accept or edit, freezes, asks for the passphrase, then asks for sudo once to install the guards and pin.
 
 `supermodel freeze --check` runs every freeze check and writes nothing, in either mode.
 
@@ -286,8 +287,11 @@ dependencies:
 | `supermodel crown E### --reason` | Make an experiment the champion |
 | `supermodel promote` | Score the champion on the holdout |
 | `supermodel unfreeze --reason` | Escape hatch: bump `eval_version` |
+| `supermodel install --project` | Strict only: root-owned guards for that one project |
+| `supermodel remove-machine-policy` | Remove the machine-wide Claude Code policy older versions installed |
 | `supermodel predict` | Score new rows with the supervised champion |
 | `supermodel report` | Save a Markdown review and JSON score snapshot |
+| `supermodel look` | Quick answer from dev data: a pandas snippet, output capped, no notebook |
 | `supermodel eda` / `notebook` | Write, render or open EDA notebooks |
 | `supermodel env` / `deps` | Create the project venv / check declared dependencies |
 | `supermodel wrap-up` | End the session: log, `state.md`, commit |

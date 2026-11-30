@@ -7,7 +7,7 @@
    commit code changes and the experiment's config so the row maps to a commit
 3. produce outputs with the kind's pinned runner/kind.py (in a subprocess, under run.timeout_s)
 4. score them with runner/kind.py (which uses the frozen eval/); a failed check is a crash
-5. write results.json and run.log, append the ledger row (status from the keep rule)
+5. write results.json and run.log, append the ledger row (status: better, worse or within noise against the best run)
 """
 from __future__ import annotations
 
@@ -268,16 +268,16 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
     runtime = round(time.time() - t0, 1)
 
     rows = L.read(ROOT)
-    best = L.current_best(rows, version)
+    best = L.current_best(rows, version, direction)
     champ = champion_info()
     k = float(cfg["keep_rule"]["k"])
     min_sd = float(cfg["keep_rule"].get("min_sd", 0.0))
-    paired = None
+    paired = noise = None
     metric = sd = d_best = d_champ = None
     if status != "crash":
         metric, sd = result["primary"]["value"], result["primary"]["std"]
-        status, d_best = L.decide_status(metric, sd, best, direction, k, min_sd, bool(exp_cfg.get("simplification")))
         paired = paired_vs_best(result["primary"].get("per_unit"), best, direction)
+        status, d_best, noise = L.compare(metric, best, direction, k, min_sd, paired=paired, new_sd=sd)
         if champ and not champ.get("stale") and str(champ.get("eval_version")) == str(version):
             d_champ = L.signed_delta(metric, float(champ["cv_metric"]["mean"]), direction)
         art = exp_dir / "artifacts"
@@ -293,7 +293,8 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
         "hypothesis": hypothesis, "dataset": cfg.get("data") or {},
         "methodology": manifest.get("config", {}), "frozen_files": manifest.get("files", {}),
         "eval_version": version, "model": model, "status": status,
-        "metric": result, "folds": (info or {}).get("folds"), "paired_vs_best": paired,
+        "metric": result, "folds": (info or {}).get("folds"), "paired_vs_best": paired, "noise": noise,
+        "simplification": bool(exp_cfg.get("simplification")),
         "delta_vs_best": d_best, "delta_vs_champion": d_champ, "best_at_run": best["id"] if best else None,
         "runtime_s": runtime, "error": error,
     }
@@ -313,14 +314,21 @@ def execute(exp_id: str, rescoring: bool = False) -> int:
     if best is None:
         note = " (first row on this eval version: becomes the reference)"
     sd_txt = "n/a" if sd is None else f"{sd:.4f}"
-    print(f"{eid}: {C.primary_name(cfg)} = {metric:.4f} ± {sd_txt} -> {status}"
-          f"{'' if d_best is None else f' (delta vs best {d_best:+.4f}, noise band {k}×sd)'}{note}")
+    band_txt = ""
+    if d_best is not None and noise:
+        how = {"paired": f"paired over {noise.get('n_units')} folds/cases", "spread": f"{k:g}×sd",
+               "none": "min_sd only"}.get(noise["method"], noise["method"])
+        band_txt = f" (vs best {best['id']}: {d_best:+.4f}, noise band ±{noise['band']:.4f}, {how})"
+    print(f"{eid}: {C.primary_name(cfg)} = {metric:.4f} ± {sd_txt} -> {status}{band_txt}{note}")
+    if noise and noise["method"] == "none":
+        print(f"{eid}: no noise estimate (the evaluator returned no per-unit scores or std); "
+              "return per_unit from evaluate() to measure it.")
     train = ((result or {}).get("train") or {}).get(C.primary_name(cfg)) or {}
     if train.get("value") is not None:
         gap = result.get("overfit_gap")
         print(f"{eid}: train {C.primary_name(cfg)} = {train['value']:.4f}, validation {metric:.4f}"
               + ("" if gap is None else f" (train - validation gap {gap:+.4f}; larger means more overfitting)"))
-    if champ and status == "keep" and champ.get("experiment", "").split("-")[0] != eid:
+    if champ and status == "better" and champ.get("experiment", "").split("-")[0] != eid:
         print(f"Note: the new best {eid} differs from the champion {champ['experiment']}; "
               f"the modeler decides whether to run `supermodel crown {eid} --reason ...`.")
     return 0

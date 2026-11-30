@@ -65,7 +65,27 @@ def preview(root: Path, changes: dict | None = None) -> int:
         print(f"split refused: {err}")
         return 2
     print(bs.format_table(res.summary))
+    extra = fold_stats(res.summary)
+    if extra:
+        print(extra)
     return 0
+
+
+def fold_stats(summary: dict) -> str:
+    """What the fold table leaves out but the summary has: each validation fold's class balance (is the
+    stratification doing its job?) and entity overlaps (must be 0). Display only, from the pinned
+    builder's own summary."""
+    lines = []
+    bal = [(f["fold"], f["val_class_balance"]) for f in summary.get("folds", []) if f.get("val_class_balance")]
+    if bal:
+        classes = sorted({c for _, b in bal for c in b}, key=str)
+        lines.append("validation class balance: " + "; ".join(
+            f"fold {k} " + " ".join(f"{c}:{b.get(c, 0.0):.2f}" for c in classes) for k, b in bal))
+    for key, label in (("entities_dev_and_holdout", "entities in both dev and holdout"),
+                       ("groups_in_multiple_val_folds", "entities in more than one validation fold")):
+        if key in summary:
+            lines.append(f"{label}: {summary[key]}" + ("" if summary[key] == 0 else "  <- should be 0"))
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ suggestions from the data's shape

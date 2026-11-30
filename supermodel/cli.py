@@ -2,7 +2,8 @@
 
 Modeler-run (terminal; sudo or passphrase where noted):
   supermodel freeze | sudo supermodel pin --reason ... | supermodel crown E### --reason ...
-  supermodel promote | sudo supermodel unfreeze --reason ... | sudo supermodel install [--project PATH]
+  supermodel promote | sudo supermodel unfreeze --reason ... | sudo supermodel install --project PATH
+  sudo supermodel remove-machine-policy   (undo the machine-wide policy older versions installed)
   supermodel selftest
 Agent-usable helpers (called by the slash commands):
   supermodel init | configure | profile | check | verify | deps | new-experiment | eda | status | state | wrap-up
@@ -98,7 +99,7 @@ def cmd_init(a):
         print(f"Created blank Supermodel project {out['project_id']} (kind not set).\n"
               "Open your coding agent here and describe what you want to build. See AGENTS.md for startup."
               + ("" if a.trust == "standard" else
-                 f"\nFor Claude Code managed hooks: sudo supermodel install --project \"{root.resolve()}\""))
+                 f"\nFor the strict guards (this project only): sudo supermodel install --project \"{root.resolve()}\""))
         return 0
     print(f"Scaffolded Supermodel project {out['project_id']}" + (f" in {root.resolve()}" if a.name else "") + ".")
     _print_configured(out, root)
@@ -212,7 +213,32 @@ def cmd_unfreeze(a):
 
 def cmd_install(a):
     from supermodel import install
-    return install.install(Path(a.project) if a.project else None)
+    project = Path(a.project) if a.project else paths.find_project_root(a.root or os.getcwd())
+    return install.install(project)
+
+
+def cmd_remove_machine_policy(a):
+    from supermodel import install
+    return install.remove_machine_policy()
+
+
+def _warn_legacy_machine_policy(argv) -> None:
+    """Older strict installs left a machine-wide Claude Code policy that switches off every project's
+    own hooks. Say so on every command until it's gone."""
+    if argv[:1] == ["remove-machine-policy"]:
+        return
+    from supermodel import install
+    p = install.legacy_machine_policy()
+    stale = install.stale_strict_hooks(paths.find_project_root(os.getcwd()))
+    if stale:
+        print(f"NOTE: this strict project's guard hooks ({stale}) are from an older Supermodel than the one installed. "
+              "The modeler refreshes them with `sudo supermodel install --project .`, then re-pins with "
+              "`sudo supermodel pin --reason \"refresh guards\"`.", file=sys.stderr)
+    if p is not None:
+        print(f"WARNING: {p} is a machine-wide Claude Code policy left by an older Supermodel install. It turns "
+              "off every project's own hooks on this machine (including standard-trust projects' guards). "
+              "Remove it: `sudo supermodel remove-machine-policy`, then `sudo supermodel install --project PATH` "
+              "in each strict project.", file=sys.stderr)
 
 
 def cmd_new_experiment(a):
@@ -247,8 +273,25 @@ def cmd_eda(a):
         print(str(exc), file=sys.stderr)
         return 1
     print(f"Rendered {html} (open it in a browser)")
+    summary = eda.summarize_html(html)
+    if summary:
+        print("What each cell shows (text summary, so there's no need to open the page or images):\n" + summary)
     print(f"Open the editable notebook:\n{edit_command}")
     _print_review(root, str(nb))
+    return 0
+
+
+def cmd_look(a):
+    from supermodel import look
+    code = sys.stdin.read() if a.code == "-" else a.code
+    try:
+        print(look.look(_root(a), a.question, code, a.max_chars), end="")
+    except look.LookRefused as exc:
+        print(f"look refused: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - a broken snippet is the agent's to fix, shown briefly
+        print(f"look failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -455,7 +498,13 @@ def _add_kind_flags(p) -> None:
     p.add_argument("--primary", help="custom: the score name eval/evaluate.py reports as primary")
     p.add_argument("--direction", choices=["higher", "lower"], help="custom: which way the primary score improves")
     p.add_argument("--brief", help="brief markdown to write to memory/brief.md")
-    p.add_argument("--answers", help="JSON file of context answers")
+    p.add_argument("--answers", help="JSON object of what you inferred, all keys optional, values one-line strings. "
+                                     "Supervised: purpose, prediction_moment, target_definition, data, structure, "
+                                     "cost_of_errors, current_approach, constraints, known_risks, context. Custom: "
+                                     "purpose, inputs, outputs, how_judged, constraints, current_approach, context. "
+                                     "They fill memory/brief.md and eval/spec.md; a missing key becomes an open "
+                                     "question. Example: {\"purpose\": \"flag churners a month ahead\", "
+                                     "\"prediction_moment\": \"the 1st of each month\"}")
 
 
 def build_parser():
@@ -516,9 +565,12 @@ def build_parser():
     p.add_argument("--reason", required=True)
     p.set_defaults(fn=cmd_unfreeze)
 
-    p = sub.add_parser("install", help="[sudo] write managed settings and root-owned hooks")
-    p.add_argument("--project")
+    p = sub.add_parser("install", help="[sudo] root-owned guard hooks for one strict project (nothing machine-wide)")
+    p.add_argument("--project", help="the project (default: the one containing the current folder)")
     p.set_defaults(fn=cmd_install)
+    sub.add_parser("remove-machine-policy",
+                   help="[sudo] remove the machine-wide Claude Code policy older Supermodel versions installed"
+                   ).set_defaults(fn=cmd_remove_machine_policy)
 
     p = sub.add_parser("new-experiment", help="create the next E### folder")
     p.add_argument("hypothesis")
@@ -532,6 +584,18 @@ def build_parser():
     p.add_argument("--render", metavar="NOTEBOOK", help="re-run an existing notebook and refresh its .html")
     p.add_argument("--no-render", action="store_true", help="create the notebook without running it")
     p.set_defaults(fn=cmd_eda)
+
+    p = sub.add_parser("look", help="quick answer from dev data: run a pandas snippet, print the result (no notebook)",
+                       description="Runs a snippet with the allowed data loaded and prints its output and the value "
+                                   "of its last line. Supervised (after freeze): df = dev rows (eval/splits/dev.parquet), "
+                                   "target = the target column. Custom: cases / inputs = eval/cases/dev(/inputs), df = "
+                                   "data.source when it is CSV or Parquet. pd and np are imported. The holdout is never "
+                                   "loaded. Output is capped; aggregate rather than printing rows. For plots or anything "
+                                   "worth rereading, use `supermodel eda`.")
+    p.add_argument("question", help="what you want to know, one line (printed as the header)")
+    p.add_argument("--code", required=True, help="the snippet, or - to read it from stdin")
+    p.add_argument("--max-chars", type=int, default=4000)
+    p.set_defaults(fn=cmd_look)
 
     p = sub.add_parser("run", help="run one experiment end to end (same as python runner/run.py E###)")
     p.add_argument("experiment")
@@ -614,6 +678,7 @@ def main(argv=None):
     from supermodel import venv
     venv.maybe_reexec(argv)  # inside a project, run with its .venv (no activation needed)
     a = build_parser().parse_args(argv)
+    _warn_legacy_machine_policy(argv)
     return a.fn(a) or 0
 
 

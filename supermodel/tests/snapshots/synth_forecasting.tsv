@@ -1,15 +1,15 @@
 id	parent	eval_version	model	metric	metric_sd	delta_vs_best	delta_vs_champion	status	description	tracking_url
-E001		1	naive_forecast	0.0387	0.0007			keep	baseline for the task type	
-E002	E001	1	constant	0.2206	0.0013	-0.1819		discard	fake: constant	
-E003	E001	1	lightgbm	0.0216	0.0003	+0.0171		keep	fake: lightgbm es	
-E004	E001	1	recording_estimator	0.2206	0.0013	-0.1990		discard	fake: recording	
+E001		1	naive_forecast	0.0387	0.0007			first	baseline for the task type	
+E002	E001	1	constant	0.2206	0.0013	-0.1819		worse	fake: constant	
+E003	E001	1	lightgbm	0.0216	0.0003	+0.0171		better	fake: lightgbm es	
+E004	E001	1	recording_estimator	0.2206	0.0013	-0.1990		worse	fake: recording	
 E005	E001	1	shuffled					crash	fake: shuffled	
 E006	E001	1	malformed					crash	fake: malformed values	
 E007	E001	1	malformed					crash	fake: malformed missing	
 E008	E001	1	malformed					crash	fake: malformed duplicates	
 E009	E001	1	crashing					crash	fake: crashing	
 E010	E001	1	constant					crash	fake: leaky step	
-E011	E001	1	val_peeking	0.2206	0.0013	-0.1990		discard	fake: val peeking	
-E012	E001	1	better_by	0.0040	0.0001	+0.0176		keep	fake: better by	
-E013	E012	1	better_by	0.0041	0.0000	-0.0001		inconclusive	better_by again with seed 7	
-E014	E001	1	oracle	0.0000	0.0000	+0.0040		keep	fake: oracle	
+E011	E001	1	val_peeking	0.2206	0.0013	-0.1990		worse	fake: val peeking	
+E012	E001	1	better_by	0.0040	0.0001	+0.0176		better	fake: better by	
+E013	E012	1	better_by	0.0041	0.0000	-0.0001		within_noise	better_by again with seed 7	
+E014	E001	1	oracle	0.0000	0.0000	+0.0040		better	fake: oracle	

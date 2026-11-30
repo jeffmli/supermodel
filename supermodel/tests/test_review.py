@@ -119,7 +119,8 @@ def test_run_card_says_what_the_status_means_and_links_everything(tmp_path):
     out = review.run_card(root, exp)
     assert out.startswith("## E002 · discard\n")
     assert "**custom:rmse_starters 6.6167 ± 0.0673** (lower is better)" in out
-    assert "0.0701 worse than the best run E030 (6.5466), beyond the noise band of 0.0673 (1 × sd). Not kept." in out
+    # a run from an older runner: no noise record, so the band is k x its own sd
+    assert "0.0701 worse than the best run E030 (6.5466), beyond the noise band of ±0.0673, 1 × sd." in out
     assert "worse on 3 of 3 folds" in out
     assert "eval v6 · 3 folds · model `linear` · commit `def1234` · 8.3 s" in out  # version is not the fold count
     assert "| 0 | 60,258 | 5,810 | 2012-09-01 → 2023-01-31 | 2023-03-01 → 2023-10-31 | 3.5 s |" in out
@@ -128,10 +129,26 @@ def test_run_card_says_what_the_status_means_and_links_everything(tmp_path):
     assert "[artifacts](" in out and "[results.json](" in out and "step `lag_features`" in out
 
 
-def test_run_card_inconclusive_and_crash(tmp_path):
+def test_run_card_within_noise_and_crash(tmp_path):
     root, exp = _project(tmp_path)
-    _scored(root, exp, status="inconclusive", delta_vs_best=0.01)
-    assert "inside the noise band of 0.0673 (1 × sd). Inconclusive: not an improvement." in review.run_card(root, exp)
-    _scored(root, exp, status="crash", metric=None, folds=None, error="ValueError: boom")
+    _scored(root, exp, status="inconclusive", delta_vs_best=0.01)  # old label reads as within noise
+    assert "inside the noise band of ±0.0673, 1 × sd. Within noise: not an improvement." in review.run_card(root, exp)
+    _scored(root, exp, status="within_noise", delta_vs_best=0.01, simplification=True,
+            noise={"method": "paired", "against": "E030", "n_units": 3, "band": 0.021})
+    out = review.run_card(root, exp)
+    assert ("0.0100 better than the best run E030 (6.5466), inside the noise band of ±0.0210, from the fold-by-fold "
+            "differences over 3 folds or cases. Within noise: not an improvement.") in out
+    assert "It is a simplification, so prefer it" in out
+    _scored(root, exp, status="crash", metric=None, folds=None, error="ValueError: boom", noise=None)
     out = review.run_card(root, exp)
     assert "**Crashed:** ValueError: boom. No score was recorded." in out and "| fold |" not in out
+
+
+def test_run_card_paired_better(tmp_path):
+    root, exp = _project(tmp_path)
+    _scored(root, exp, status="better", delta_vs_best=0.0301,
+            noise={"method": "paired", "against": "E030", "n_units": 3, "band": 0.012})
+    out = review.run_card(root, exp)
+    assert out.startswith("## E002 · better\n")
+    assert ("0.0301 better than the best run E030 (6.5466), beyond the noise band of ±0.0120, from the fold-by-fold "
+            "differences over 3 folds or cases. E002 is the new best.") in out

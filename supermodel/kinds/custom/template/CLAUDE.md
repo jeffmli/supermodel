@@ -1,8 +1,9 @@
 # Supermodel project (custom)
-For new model requests, follow the model-development checklist in AGENTS.md: log the hypothesis, dataset and evaluation design in an E### experiment first, register the implementation under modeling/, then run that experiment through the runner and link its evidence.
+For new model requests: log the hypothesis, dataset and evaluation design in an E### experiment first, register the implementation under modeling/, then run that experiment through the runner and link its evidence.
 For a backtest, use `supermodel backtest`. Follow the project's backtest command guide when present. Apply the modeler's request, otherwise reuse the latest strategy or infer the first one from project configuration. No pin is needed for a development backtest.
-Read and follow `DATA_ACCESS.md` before opening data or delegating analysis.
-EDA worth keeping goes in eda/ through `supermodel eda "<question>"` (/eda). Quick one-off checks (a count, dtypes, a value range) can run inline; anything with a plot or worth rereading becomes a notebook.
+Data: develop on dev cases only (`eval/cases/dev`; `supermodel look` exposes them); methods see only inputs/, the evaluator owns answers/.
+Never open or reconstruct holdout cases (no backups, git history or source diffs), in any tool or subagent; choosing them is the modeler's job. Seen private cases by accident? Stop and tell the modeler without repeating values.
+Quick questions (a count, a rate, a value range, a groupby): `supermodel look "<question>" --code '<pandas on df>'`, one command, dev data only. Anything with a plot or worth rereading: `supermodel eda "<question>"` (/eda), which prints a text summary of every cell; no need to open the page.
 Models start from the templates: reuse registered components by config; new code copies the nearest template in modeling/ into a newly registered, tested component.
 Plans go in docs/plans/, notes to remember across sessions in docs/notes/ (see docs/CLAUDE.md).
 Throwaway scripts and custom workspace helpers go in utils/ (see utils/CLAUDE.md); notebooks and models may import them.
@@ -16,13 +17,14 @@ experiments/ holds config and results only (method name, params, seed). Never wr
 Never compute scores yourself; runner/run.py scores with the frozen eval/evaluate.py.
 A method reads only its `inputs` (eval/cases/dev/inputs, or data.source) and writes only to its out_dir. It never reads answers/ or anything else in eval/; a run that writes outside its experiment folder and modeling/ is a crash.
 Freeze, crown, promote and unfreeze depend on `trust:` in supermodel.yaml. `trust: standard`: when the modeler says to ("freeze", "crown E014", "promote"), run it yourself (`supermodel freeze [--accept-suggestions]`, `supermodel crown E### --reason "..."`, `supermodel promote`, `supermodel unfreeze --reason "..."`); Claude Code asks them to approve each one, no sudo or passphrase. Add `--accept-suggestions` only after the modeler confirms the suggested values in chat. `trust: strict` (or no `trust:` key): run `supermodel freeze --check` yourself and fix what it reports; the final freeze, pin, crown, promote and unfreeze are the modeler's, in their own terminal; tell them the exact command. Either way `supermodel freeze --check` runs every check and writes nothing.
-A result within the primary's std is inconclusive, not an improvement. Say so plainly.
+A run inside the noise band (shown on the run card, from the case-by-case differences against the best run) is within noise, not an improvement. Say so plainly.
 End sessions with /wrap-up.
 
 ## Routing table
 | You say something like | Claude does |
 |---|---|
 | "The score should be X instead", "here's more context" (before freeze) | `/setup <context>`: update the guesses, draft the evaluator, one summary. Don't ask setup questions |
+| "How many cases have X?" | `supermodel look "<question>" --code '...'` (cases, inputs, df) |
 | "Look at X", "what do the cases look like?" | `/eda <question>`: new notebook, dev cases only (eval/cases/dev) |
 | "Try a different allocation rule" | New class in modeling/methods/ with `@register_method("name")` (subclass `Method`), then `/new-experiment` with that `method.name` |
 | "Try the same method with a smaller step" | `/new-experiment` changing only `method.params` |

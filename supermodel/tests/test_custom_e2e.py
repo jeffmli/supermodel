@@ -11,8 +11,8 @@ def cp(custom_e2e, request):
 
 def test_custom_statuses(cp):
     got = {r["id"]: r["status"] for r in cp.ledger()}
-    assert got == {"E001": "keep", "E002": "keep", "E003": "crash", "E004": "crash",
-                   "E005": "crash", "E006": "inconclusive", "E007": "crash"}
+    assert got == {"E001": "first", "E002": "better", "E003": "crash", "E004": "crash",
+                   "E005": "crash", "E006": "within_noise", "E007": "crash"}
     assert cp.ledger()[1]["model"] == "trend"
     assert cp.results_by_id("E003")["error"].startswith("check failed: sums_to_goal")
 

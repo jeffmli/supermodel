@@ -210,8 +210,9 @@ def accept_all_suggestions(root: Path, how: str) -> list[str]:
 def freeze_check(root: Path, accept_suggestions: bool) -> int:
     """The agent's freeze: everything that can fail, nothing that needs the modeler's secrets."""
     if (root / "eval" / "manifest.json").exists():
-        print("eval/ is already frozen. To change it, the modeler runs `sudo supermodel unfreeze --reason ...`.",
-              file=sys.stderr)
+        how = ("`supermodel unfreeze --reason ...` (with the modeler's approval)" if paths.standard(root)
+               else "the modeler runs `sudo supermodel unfreeze --reason ...`")
+        print(f"eval/ is already frozen. To change it: {how}.", file=sys.stderr)
         return 2
     try:
         if accept_suggestions:
@@ -443,8 +444,8 @@ def crown(root: Path, exp_id: str, reason: str) -> int:
     if row is None:
         print(f"crown refused: {eid} is not in the ledger", file=sys.stderr)
         return 2
-    if row["status"] != "keep" or str(row["eval_version"]) != str(version):
-        print(f"crown refused: {eid} is not a candidate (needs status keep on eval v{version}; "
+    if row["status"] == "crash" or str(row["eval_version"]) != str(version):
+        print(f"crown refused: {eid} is not a candidate (needs a scored run on eval v{version}; "
               f"it is {row['status']} on v{row['eval_version']})", file=sys.stderr)
         return 2
     cfg = C.load(root)
@@ -640,6 +641,6 @@ def unfreeze(root: Path, reason: str) -> int:
                  f"Reason: {reason}\nNext freeze is eval v{version + 1}. Ledger rows on v{version} are scored on the old "
                  "version; the champion is stale until re-scored.")
     git_commit_paths(root, f"unfreeze: eval v{version}", ["eval", "champion", "memory/decisions.md"])
-    print(f"Unfroze eval v{version}. Edit supermodel.yaml if needed, then `supermodel freeze` and "
-          f"`sudo supermodel pin --reason ...`.")
+    print(f"Unfroze eval v{version}. Edit supermodel.yaml if needed, then `supermodel freeze`"
+          + ("." if paths.standard(root) else " (it re-pins with one sudo prompt)."))
     return 0
