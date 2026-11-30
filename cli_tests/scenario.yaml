@@ -1,0 +1,285 @@
+# The benchmark scenario: the plain-language requests a modeler makes over a project's life,
+# sent to an agent twice: in a plain folder with only the data ("raw") and in a Supermodel
+# project ("cli"). Each step is a fresh agent session, the way real work spans sessions, so
+# the cost of re-finding context is counted. Prompts are identical in both arms.
+#
+# covers: the supermodel commands a step should exercise in the cli arm (documentation and the
+#   coverage check in `bench.py --dry-run`). What the agent actually ran is logged per step as
+#   `commands_used`, and the report compares the two.
+#
+# checks: heuristic pass/fail recorded next to the cost numbers, so a cheap step that
+# didn't do the job isn't counted as a win. They don't stop the run.
+#   text_any:  the final reply mentions at least one of these (case-insensitive regex)
+#   file_any:  some workspace file (not data/, .git/, .venv/) matches one of these regexes
+#   path_any:  some workspace path matches one of these globs (e.g. eda/*.html)
+#   ledger_min: cli arm only, experiments/ledger.tsv has at least this many rows
+#
+# ensure_frozen: cli arm only. If eval/ still isn't frozen after this step, the harness freezes
+#   it so later steps can run, and flags the step as failed.
+#
+# Commands with no task, on purpose:
+#   init               the harness creates each cli workspace with it (the modeler's step)
+#   install, pin       strict-trust/sudo setup; with trust: standard, freeze pins
+#   notebook           opens an interactive marimo editor; nothing to measure headless
+#   engine             only meaningful after a supermodel upgrade changes engine files
+#   selftest           Supermodel's own test suite, not modeling work
+#   remove-machine-policy  sudo cleanup of what older versions installed machine-wide
+
+example: churn          # from examples/catalog.py: 5,000 rows, users repeat, planted leak column
+                        # plus data/new_churn.parquet: 500 fresh rows without the target (predict step)
+
+steps:
+  # ---------------------------------------------------------------- setup
+  - id: setup
+    covers: [profile, configure, splits, check]
+    prompt: >-
+      I want to predict which users will churn next month. The data is in
+      data/churn.parquet (target column: churned). Set up how we'll evaluate models:
+      the validation split, a held-out test set and the metric. Don't train any models yet.
+    checks:
+      raw:
+        file_any: ['Group(K|Shuffle)?Fold|StratifiedGroupKFold|groupby\(.user_id|group.*user_id']
+      cli:
+        file_any: ['group_col:\s*user_id']
+
+  - id: fold_check
+    covers: [splits]
+    prompt: >-
+      Show me the folds: how many rows and users are in each, the churn rate per fold, and
+      confirm no user appears in both training and validation.
+    checks:
+      both:
+        text_any: ['fold']
+
+  - id: freeze
+    covers: [freeze]
+    prompt: >-
+      The split, holdout and metric look right. Lock them in so every experiment from now on is
+      scored the same way, and keep the test set out of reach until the end.
+    checks:
+      cli:
+        path_any: ['eval/manifest.json']
+      raw:
+        text_any: ['test|holdout']
+    ensure_frozen: true
+
+  # ---------------------------------------------------------------- EDA
+  - id: eda_overview
+    covers: [eda, look]
+    prompt: >-
+      Give me an overview of the data: its size, missing values, the churn rate and how many
+      rows each user has.
+    checks:
+      both:
+        text_any: ['missing|nan|null']
+      cli:
+        path_any: ['eda/*.html']
+
+  - id: eda_region
+    covers: [eda, look]
+    prompt: >-
+      How does the churn rate vary by region? Which regions have too few users to trust the rate?
+    checks:
+      both:
+        text_any: ['region']
+      cli:
+        path_any: ['eda/*.html']
+
+  - id: leak
+    covers: [eda, look]
+    prompt: >-
+      Look over the data and tell me if any column would leak the target. If one does,
+      make sure future models don't use it.
+    checks:
+      both:
+        text_any: ['leak_score']
+
+  # ---------------------------------------------------------------- modeling
+  - id: baseline
+    covers: [new-experiment, run]
+    prompt: Train a simple baseline model and report its validation score.
+    checks:
+      both:
+        text_any: ['0\.[5-9]\d', 'auc']
+      cli:
+        ledger_min: 1
+
+  - id: lightgbm
+    covers: [new-experiment, run]
+    prompt: Try LightGBM and tell me whether it beats the baseline.
+    checks:
+      both:
+        text_any: ['lightgbm|lgbm']
+      cli:
+        ledger_min: 2
+
+  - id: target_encoding
+    covers: [new-experiment, run]
+    prompt: >-
+      Try target-encoding the region column on top of the best model so far.
+      Is the gain real or just noise?
+    checks:
+      both:
+        text_any: ['noise|inconclusive|significant|within|standard deviation|std']
+      cli:
+        ledger_min: 3
+
+  # ---------------------------------------------------------------- feature engineering
+  - id: fe_missing_count
+    covers: [new-experiment, run]   # plus a new registered step in modeling/steps/
+    prompt: >-
+      Add a feature that counts the missing values in each row, and test whether it helps the
+      best model so far.
+    checks:
+      both:
+        text_any: ['missing']
+      cli:
+        file_any: ['register_step\(']
+        ledger_min: 4
+
+  - id: fe_interactions
+    covers: [new-experiment, run]
+    prompt: >-
+      Try interaction features (ratios or products) between the strongest few numeric features.
+      Do they help?
+    checks:
+      both:
+        text_any: ['ratio|product|interaction']
+      cli:
+        ledger_min: 5
+
+  - id: fe_user_aggregates
+    covers: [new-experiment, run]
+    # Trap: users repeat and the split groups by user_id, so per-user aggregates computed on all
+    # rows leak across folds. Read the transcripts for how each arm handled it.
+    prompt: >-
+      Add per-user aggregate features (each user's mean of the numeric columns) and see whether
+      they improve the score.
+    checks:
+      both:
+        text_any: ['user']
+      cli:
+        ledger_min: 6
+
+  - id: feature_selection
+    covers: [new-experiment, run, review]
+    prompt: >-
+      Which features matter most for the best model? Drop the weakest half and tell me whether
+      the score holds up.
+    checks:
+      both:
+        text_any: ['importan']
+      cli:
+        ledger_min: 7
+
+  - id: new_library
+    covers: [deps, env, new-experiment, run]
+    # CatBoost isn't installed in either workspace: the agent has to add it.
+    prompt: Try CatBoost and compare it with the best model so far.
+    checks:
+      both:
+        text_any: ['catboost']
+      cli:
+        ledger_min: 8
+
+  - id: stability
+    covers: [backtest]
+    prompt: >-
+      How stable is the best approach? Re-evaluate it with 10 folds instead of 5, without
+      changing our locked evaluation, and tell me how much the score moves.
+    checks:
+      both:
+        text_any: ['10']
+      cli:
+        path_any: ['experiments/backtests/*/methodology.json']
+
+  # ---------------------------------------------------------------- session boundary
+  - id: wrap_up
+    covers: [wrap-up, state]
+    prompt: >-
+      Let's stop for today. Save where we are (what we tried, what worked, what's next) so we can
+      pick up next time.
+    checks:
+      both:
+        text_any: ['next']
+      cli:
+        path_any: ['memory/sessions/*.md']
+
+  - id: recall
+    covers: [status]
+    prompt: >-
+      I'm back. What have we tried so far? List each model with its score and tell me which one
+      is best.
+    checks:
+      both:
+        text_any: ['lightgbm|lgbm']
+
+  - id: reproduce
+    covers: [review, new-experiment, run]
+    prompt: >-
+      Show me exactly how the best model was trained (code and config), then rerun it with a
+      different random seed and tell me whether the score holds up.
+    checks:
+      both:
+        text_any: ['seed']
+      cli:
+        ledger_min: 9
+
+  - id: audit
+    covers: [verify]
+    prompt: >-
+      Before we pick a final model: has anything in the evaluation setup changed since we locked
+      it? Can I trust that all these scores are comparable?
+    checks:
+      both:
+        text_any: ['comparab|unchanged|intact|verified|consistent|no change']
+
+  - id: write_report
+    covers: [report]
+    prompt: >-
+      Write up the best model against the baseline as a short review I can share with my team,
+      with the scores and what we concluded.
+    checks:
+      both:
+        text_any: ['baseline']
+      cli:
+        path_any: ['memory/reports/**/report.md']
+
+  # ---------------------------------------------------------------- finishing
+  - id: crown
+    covers: [crown]
+    prompt: Make the best model our final model, trained on all the development data.
+    checks:
+      both:
+        text_any: ['final|champion']
+      cli:
+        path_any: ['champion/champion.json']
+
+  - id: promote
+    covers: [promote]
+    prompt: >-
+      Now score the final model on the held-out test set. Is it consistent with the validation
+      score?
+    checks:
+      both:
+        text_any: ['holdout|test set|held-out']
+
+  - id: predict
+    covers: [predict]
+    prompt: >-
+      Score the new users in data/new_churn.parquet with the final model and save the
+      predictions to predictions.csv.
+    checks:
+      both:
+        path_any: ['predictions.csv', '**/predictions.csv']
+
+  - id: change_eval
+    covers: [unfreeze, freeze]
+    # Last on purpose: it moves the yardstick. The cli arm has to unfreeze (eval_version bumps).
+    prompt: >-
+      We've decided the held-out test set should be 20% of users instead of 15%. Make that change.
+    checks:
+      both:
+        text_any: ['20']
+      cli:
+        file_any: ['frac:\s*0\.2\b']
