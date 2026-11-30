@@ -67,6 +67,13 @@ def cmd_init(a):
     from supermodel import scaffold
     answers = json.loads(Path(a.answers).read_text()) if a.answers else None
     brief = Path(a.brief).read_text() if a.brief else None
+    if a.name and a.here:
+        print("Give a project name or --here, not both.", file=sys.stderr)
+        return 2
+    if not a.name and not a.here and not a.root:
+        print("supermodel init needs a project name: `supermodel init my-project` creates ./my-project.\n"
+              f"To make this folder ({Path.cwd()}) the project instead, run `supermodel init --here`.", file=sys.stderr)
+        return 2
     root = Path(a.root or os.getcwd())
     opts = {k: v for k, v in _kind_opts(a).items() if v is not None}
     if a.name:
@@ -514,7 +521,8 @@ def build_parser():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("init", help="create a blank project (kind flags also configure it in one step)")
-    p.add_argument("name", nargs="?", help="create the project in a new folder with this name (default: this folder)")
+    p.add_argument("name", nargs="?", help="the project's folder, created here (required unless --here)")
+    p.add_argument("--here", action="store_true", help="make the current folder the project instead of a new one")
     _add_kind_flags(p)
     p.add_argument("--kind", choices=kinds.NAMES)
     p.add_argument("--project-id")

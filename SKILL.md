@@ -16,7 +16,7 @@ A repo scaffold plus engine (`uv tool install supermodel-ml --with-executables-f
 
 ## No project yet: `/init-project`, then `/setup`
 Setup is two steps and never an interview.
-1. `/init-project` runs `supermodel init`, which creates the full project skeleton (every folder, each with its `CLAUDE.md`) with `kind: unset`, and prints the `sudo supermodel install --project "$PWD"` step.
+1. `/init-project` runs `supermodel init <name>`, which creates `./<name>` with the full project skeleton (every folder, each with its `CLAUDE.md`) and `kind: unset` (`--here` uses the current folder). A strict project also prints its `sudo supermodel install --project` step.
 2. The modeler gives whatever context they have: a sentence, a doc, a data path. Claude runs the project's `/setup`: it reads the context, profiles any data with `supermodel profile`, infers the kind and every value, runs `supermodel configure --kind supervised|custom ...`, marks each guessed pinned value `# suggested: <reason>`, drafts `eval/evaluate.py` for custom projects (leaving `SUPERMODEL_TODO` where unsure), puts open questions in `memory/brief.md`, and replies with one summary. It asks a question only when no runnable configuration is possible, and then only one.
 Freeze refuses while any `# suggested:` marker or `SUPERMODEL_TODO` remains, so the modeler reads and accepts each guess. `/setup` can be re-run until freeze to update guesses or switch the kind.
 

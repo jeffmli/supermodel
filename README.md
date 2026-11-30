@@ -158,7 +158,7 @@ The examples below use Claude Code. With another harness, start the agent in the
 ## Quick start
 
 ```bash
-supermodel init my-project      # or run `supermodel init` (or /init-project) inside an existing folder
+supermodel init my-project      # creates ./my-project; `supermodel init --here` uses the current folder
 cd my-project
 claude
 ```
@@ -272,7 +272,7 @@ dependencies:
 
 | Command | Purpose |
 |---|---|
-| `supermodel init [NAME]` | Create a blank project (`--trust`, `--data`, `--no-venv`) |
+| `supermodel init NAME` | Create a blank project in `./NAME` (`--here` for the current folder; `--trust`, `--data`, `--no-venv`) |
 | `supermodel configure --kind ...` | Set the kind and config (run by `/setup`; repeatable until freeze) |
 | `supermodel profile PATH` | Schema-only profile of a data file |
 | `supermodel check` | Is `supermodel.yaml` complete enough to freeze? |

@@ -173,3 +173,21 @@ def test_install_needs_a_project_and_writes_nothing_machine_wide(anchor_env, tmp
     assert install.install(root) == 0
     assert not paths.managed_settings_path().exists()
     assert install.is_installed(root)
+
+
+def test_init_needs_a_name_or_here(tmp_path, anchor_env):
+    import sys
+    cli = [sys.executable, "-m", "supermodel.cli"]
+    r = subprocess.run([*cli, "init", "--no-venv"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 2 and "needs a project name" in r.stderr and "--here" in r.stderr
+    assert not (tmp_path / "supermodel.yaml").exists()
+    r = subprocess.run([*cli, "init", "x", "--here", "--no-venv"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 2 and "not both" in r.stderr
+    r = subprocess.run([*cli, "init", "churn", "--no-venv"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "churn" / "supermodel.yaml").exists() and not (tmp_path / "supermodel.yaml").exists()
+    here = tmp_path / "here"
+    here.mkdir()
+    r = subprocess.run([*cli, "init", "--here", "--no-venv"], cwd=here, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (here / "supermodel.yaml").exists()

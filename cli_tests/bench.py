@@ -125,7 +125,7 @@ def build_workspace(arm: str, example: str, ws: Path) -> dict:
             raise RuntimeError("raw arm: supermodel is in the workspace venv; the arms aren't separated")
     else:
         # init creates the project's own .venv (uv; editable supermodel from this repo + marimo, ipykernel)
-        sh([sys.executable, "-m", "supermodel.cli", "init", "--project-id", f"bench-{example}"], ws, env)
+        sh([sys.executable, "-m", "supermodel.cli", "init", "--here", "--project-id", f"bench-{example}"], ws, env)
         sh(["uv", "pip", "install", "-q", "--python", ".venv/bin/python", *library_deps()], ws, env)
         if not (ws / ".venv" / "bin" / "supermodel").exists():
             raise RuntimeError("cli arm: supermodel is not in the project venv")

@@ -22,7 +22,7 @@ def exercise(tmp_path_factory):
     root = base / "project"
     root.mkdir()
     p = Project(root, "quadratic", base_env(base / "anchor"))
-    cli(p, "init")
+    cli(p, "init", "--here")
     rng = np.random.default_rng(321)
     x = rng.uniform(-3, 3, 500)
     pd.DataFrame({"x": x, "y": 2*x*x + rng.normal(0, .2, len(x))}).to_csv(root / "data/signal.csv", index=False)

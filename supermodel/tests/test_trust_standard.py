@@ -26,7 +26,7 @@ def standard_project(tmp_path, monkeypatch, name="s"):
     rng = np.random.default_rng(0)
     x = rng.normal(size=300)
     pd.DataFrame({"x": x, "y": 3 * x + rng.normal(0, .1, 300)}).to_csv(root / "rows.csv", index=False)
-    p.check([sys.executable, "-m", "supermodel.cli", "init", "--data", "rows.csv", "--target", "y",
+    p.check([sys.executable, "-m", "supermodel.cli", "init", "--here", "--data", "rows.csv", "--target", "y",
              "--task", "regression", "--no-venv"])  # standard is the default
     return p
 

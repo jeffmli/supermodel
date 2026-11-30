@@ -45,7 +45,7 @@ def project(tmp_path, monkeypatch, mode):
         if k.startswith("SUPERMODEL_") or k == "CLAUDE_CONFIG_DIR":
             monkeypatch.setenv(k, v)
     season_frame().to_csv(root / "rows.csv", index=False)
-    p.check([sys.executable, "-m", "supermodel.cli", "init", "--data", "rows.csv", "--target", "y",
+    p.check([sys.executable, "-m", "supermodel.cli", "init", "--here", "--data", "rows.csv", "--target", "y",
              "--task", "regression", "--time-col", "date", "--trust", "strict"])
     y = root / "supermodel.yaml"
     cfg = yaml.safe_load(y.read_text())

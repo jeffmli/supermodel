@@ -67,7 +67,7 @@ Supermodel is a shared core plus pluggable kind packs, selected by `kind:` in `s
 
 Setup is two steps, and neither is an interview.
 
-1. `supermodel init [--project-id ID] [--brief FILE]` (run by `/init-project`) creates a blank project with `kind: unset`. The modeler can run `sudo supermodel install --project "$PWD"` right away. With kind flags, `init` also configures in one step.
+1. `supermodel init NAME [--project-id ID] [--brief FILE]` (run by `/init-project`; `--here` instead of NAME uses the current folder) creates a blank project with `kind: unset`. The modeler can run `sudo supermodel install --project "$PWD"` right away. With kind flags, `init` also configures in one step.
 2. The modeler gives whatever context they have: a sentence, a doc, a data path. Claude runs `/setup`:
    1. reads the context and profiles any data with `supermodel profile <path> [--target col]` (schema only);
    2. infers the kind and every value (supervised: task, target, ID/time/query/series columns, split, holdout, metric; custom: primary score and direction, likely checks, whether holdout cases make sense);
